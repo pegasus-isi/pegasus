@@ -73,6 +73,13 @@ EnsembleWorkflowStates = States(
     ]
 )
 
+ABORTABLE_STATES = (
+    EnsembleWorkflowStates.READY,
+    EnsembleWorkflowStates.PLANNING,
+    EnsembleWorkflowStates.QUEUED,
+    EnsembleWorkflowStates.RUNNING,
+)
+
 
 class Ensemble(EnsembleBase):
     def __init__(self, username, name):
@@ -155,7 +162,11 @@ class EnsembleWorkflow(EnsembleBase):
         #   RUN_FAILED -> READY
         #   FAILED -> QUEUED
         #   FAILED -> READY
-        if self.state == EnsembleWorkflowStates.PLAN_FAILED:
+        #   READY|PLANNING|QUEUED|RUNNING -> ABORTED
+        if state == EnsembleWorkflowStates.ABORTED:
+            if self.state not in ABORTABLE_STATES:
+                raise EMError(f"Cannot abort workflow in {self.state} state")
+        elif self.state == EnsembleWorkflowStates.PLAN_FAILED:
             if state != EnsembleWorkflowStates.READY:
                 raise EMError("Can only replan workflows in PLAN_FAILED state")
         elif self.state == EnsembleWorkflowStates.RUN_FAILED:
@@ -312,6 +323,34 @@ class Ensembles:
         self.session.add(ensemble)
         self.session.flush()
         return ensemble
+
+    def delete_ensemble(self, ensemble):
+        """Delete an ensemble and its workflow and trigger records."""
+        active = (EnsembleWorkflowStates.PLANNING, EnsembleWorkflowStates.RUNNING)
+        busy = [
+            w.name
+            for w in self.list_ensemble_workflows(ensemble.id)
+            if w.state in active
+        ]
+        if busy:
+            raise EMError(
+                f"Ensemble {ensemble.name} has planning or running workflows: "
+                f"{', '.join(busy)}. Wait for them to finish, or use --force "
+                "to abort them.",
+                409,
+            )
+
+        # children first: foreign keys are enforced
+        self.session.execute(
+            delete(db.schema.Trigger).where(
+                db.schema.Trigger.ensemble_id == ensemble.id
+            )
+        )
+        self.session.execute(
+            delete(EnsembleWorkflow).where(EnsembleWorkflow.ensemble_id == ensemble.id)
+        )
+        self.session.delete(ensemble)
+        self.session.commit()
 
     def list_ensemble_workflows(self, ensemble_id):
         q = select(EnsembleWorkflow)

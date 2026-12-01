@@ -3,6 +3,7 @@ import getpass
 import json
 import logging
 import os
+import signal
 import socket
 import sys
 import time
@@ -302,6 +303,37 @@ class ServerCommand(LoggingCommand):
         log.info("Exiting")
 
 
+class StopCommand(Command):
+    description = "Stop ensemble manager"
+    usage = "Usage: %prog stop"
+
+    def run(self):
+        if self.args:
+            self.parser.error("Invalid argument")
+
+        runtime = read_em_runtime() or {}
+        pid, port = runtime.get("pid"), runtime.get("port")
+
+        # a dead pid or a free port means the runtime file is stale
+        if not is_process_alive(pid) or not port or _port_available(EM_HOST, port):
+            if runtime:
+                remove_em_runtime(pid=pid)
+            print("Ensemble manager is not running")
+            return
+
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(50):
+            if not is_process_alive(pid):
+                break
+            time.sleep(0.2)
+        else:
+            print(f"ERROR: Ensemble manager (pid {pid}) did not stop")
+            sys.exit(1)
+
+        remove_em_runtime(pid=pid)
+        print(f"Stopped ensemble manager (pid {pid}, port {port})")
+
+
 def formatts(ts):
     t = time.localtime(ts)
     return time.strftime("%Y-%m-%d %H:%M:%S %Z", t)
@@ -550,18 +582,32 @@ class StateChangeCommand(EnsembleClientCommand):
         if len(self.args) > 1:
             self.parser.error("Invalid argument")
 
-        response = self.post(
-            f"/ensembles/{self.args[0]}", data={"state": self.newstate}
-        )
-        result = response.json()
+        data = {"state": self.newstate}
+        if getattr(self.options, "abort", False):
+            data["abort"] = "true"
+
+        result = self.post(f"/ensembles/{self.args[0]}", data=data).json()
 
         print("State:", result["state"])
+        if "aborted" in result:
+            print("Aborted:", ", ".join(result["aborted"]) or "none")
 
 
 class PauseCommand(StateChangeCommand):
     description = "Pause active ensemble"
-    usage = "Usage: %prog pause ENSEMBLE"
+    usage = "Usage: %prog pause [-a] ENSEMBLE"
     newstate = EnsembleStates.PAUSED
+
+    def __init__(self):
+        StateChangeCommand.__init__(self)
+        self.parser.add_option(
+            "-a",
+            "--abort",
+            action="store_true",
+            dest="abort",
+            default=False,
+            help="Also abort ready, planning, queued and running workflows",
+        )
 
 
 class ActivateCommand(StateChangeCommand):
@@ -844,7 +890,42 @@ class FilePatternTriggerCommand(EnsembleClientCommand):
         print(response.json()["message"])
 
 
-# TODO: StopTriggerCommand
+class DeleteCommand(EnsembleClientCommand):
+    description = "Delete an ensemble, or one of its triggers"
+    usage = "Usage: %prog delete ENSEMBLE [-t TRIGGER | -f]"
+
+    def __init__(self):
+        EnsembleClientCommand.__init__(self)
+        self.parser.add_option(
+            "-t",
+            "--trigger",
+            action="store",
+            dest="trigger",
+            default=None,
+            help="Delete only this trigger",
+        )
+        self.parser.add_option(
+            "-f",
+            "--force",
+            action="store_true",
+            dest="force",
+            default=False,
+            help="Abort planning/running workflows first",
+        )
+
+    def run(self):
+        if len(self.args) != 1:
+            self.parser.error("Specify ENSEMBLE")
+        if self.options.force and self.options.trigger:
+            self.parser.error("--force cannot be used with --trigger")
+
+        path = f"/ensembles/{self.args[0]}"
+        if self.options.trigger:
+            path += f"/triggers/{self.options.trigger}"
+        elif self.options.force:
+            path += "?force=true"
+
+        print(self.delete(path).json()["message"])
 
 
 class ListTriggersCommand(EnsembleClientCommand):
@@ -904,6 +985,7 @@ class EnsembleCommand(CompoundCommand):
     description = "Client for ensemble management"
     commands = [
         ("server", ServerCommand),
+        ("stop", StopCommand),
         ("ensembles", EnsemblesCommand),
         ("create", CreateCommand),
         ("pause", PauseCommand),
@@ -915,10 +997,12 @@ class EnsembleCommand(CompoundCommand):
         ("analyze", AnalyzeCommand),
         ("replan", ReplanCommand),
         ("rerun", RerunCommand),
+        ("abort", AbortCommand),
         ("priority", PriorityCommand),
         ("cron-trigger", CronTriggerCommand),
         ("file-pattern-trigger", FilePatternTriggerCommand),
         ("triggers", ListTriggersCommand),
+        ("delete", DeleteCommand),
     ]
     aliases = {
         "c": "create",
