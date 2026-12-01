@@ -16,6 +16,7 @@ package edu.isi.pegasus.planner.code.gridstart.container.impl;
 import static edu.isi.pegasus.planner.namespace.Condor.CONTAINER_IMAGE_KEY;
 
 import edu.isi.pegasus.common.logging.LogManager;
+import edu.isi.pegasus.common.util.PegasusURL;
 import edu.isi.pegasus.planner.catalog.replica.ReplicaCatalogEntry;
 import edu.isi.pegasus.planner.catalog.site.classes.FileServerType;
 import edu.isi.pegasus.planner.catalog.transformation.classes.Container;
@@ -307,7 +308,14 @@ public class CondorSingularity extends AbstractContainer {
             // construct the URL wrt to the planner cache location
             // PM-1975 go through all the candidates returned from the planner cache
             for (ReplicaCatalogEntry cacheLocation : cacheLocations) {
-                url.append(cacheLocation.getPFN());
+                String pfn = cacheLocation.getPFN();
+                if (pfn.startsWith(PegasusURL.FILE_URL_SCHEME)) {
+                    // GH-2278 for htcondor does not like file:// url's for
+                    // container_image
+                    url.append(new PegasusURL(pfn).getPath());
+                } else {
+                    url.append(pfn);
+                }
                 break;
             }
         } else {
