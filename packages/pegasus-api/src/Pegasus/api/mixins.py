@@ -427,6 +427,10 @@ class ProfileMixin:
         priority="priority",
         request_cpus="request_cpus",
         request_gpus="request_gpus",
+        gpus_minimum_capability="gpus_minimum_capability",
+        gpus_maximum_capability="gpus_maximum_capability",
+        gpus_minimum_memory="gpus_minimum_memory",
+        gpus_minimum_runtime="gpus_minimum_runtime",
         request_memory=("request_memory", to_mb),
         request_disk=("request_disk", to_kb),
         requirements="requirements",
@@ -448,6 +452,10 @@ class ProfileMixin:
         priority: str = None,
         request_cpus: str = None,
         request_gpus: str = None,
+        gpus_minimum_capability: str = None,
+        gpus_maximum_capability: str = None,
+        gpus_minimum_memory: str = None,
+        gpus_minimum_runtime: str = None,
         request_memory: str = None,
         request_disk: str = None,
         requirements: str = None,
@@ -479,6 +487,14 @@ class ProfileMixin:
         :type request_cpus: str, optional
         :param request_gpus: Number of GPU's a job requires, defaults to None
         :type request_gpus: str, optional
+        :param gpus_minimum_capability: Minimum GPU compute capability (hardware generation, not the CUDA version) the job requires (e.g :code:`"8.0"`), defaults to None
+        :type gpus_minimum_capability: str, optional
+        :param gpus_maximum_capability: Maximum GPU compute capability the job can use (e.g :code:`"8.0"`), defaults to None
+        :type gpus_maximum_capability: str, optional
+        :param gpus_minimum_memory: Minimum GPU device memory the job requires, in MB unless units such as GB are appended (e.g :code:`"12000"` or :code:`"12GB"`), defaults to None
+        :type gpus_minimum_memory: str, optional
+        :param gpus_minimum_runtime: Minimum GPU runtime version the job requires (e.g :code:`"12.0"` for CUDA 12.0), defaults to None
+        :type gpus_minimum_runtime: str, optional
         :param request_memory: Amount of memory a job requires. Given as a str formatted as '<int> [MB | GB | TB | PB | EB]', defaults to None
         :type request_memory: str, optional
         :param request_disk: Amount of disk a job requires. Given as a str formatted as '<int> [MB | GB | TB | PB | EB]', defaults to None

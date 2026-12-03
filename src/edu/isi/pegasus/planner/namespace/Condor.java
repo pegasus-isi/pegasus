@@ -165,6 +165,18 @@ public class Condor extends Namespace {
     /** The Condor Key designating the what type of cpu's to request. */
     public static final String REQUIRE_GPUS_KEY = "require_gpus";
 
+    /** The Condor Key designating the minimum GPU compute capability required. */
+    public static final String GPUS_MINIMUM_CAPABILITY_KEY = "gpus_minimum_capability";
+
+    /** The Condor Key designating the maximum GPU compute capability allowed. */
+    public static final String GPUS_MAXIMUM_CAPABILITY_KEY = "gpus_maximum_capability";
+
+    /** The Condor Key designating the minimum GPU device memory in MB required. */
+    public static final String GPUS_MINIMUM_MEMORY_KEY = "gpus_minimum_memory";
+
+    /** The Condor Key designating the minimum GPU runtime version (e.g. CUDA 12.0) required. */
+    public static final String GPUS_MINIMUM_RUNTIME_KEY = "gpus_minimum_runtime";
+
     /** The Condor Key designating the amount of memory to request. */
     public static final String REQUEST_MEMORY_KEY = "request_memory";
 
@@ -578,6 +590,10 @@ public class Condor extends Namespace {
      * grid_type        - OK (like gt2, gt4, condor)
      * grid_resource    - supported . used for glite
      * getevn           - OK
+     * gpus_minimum_capability - minimum GPU compute capability required.
+     * gpus_maximum_capability - maximum GPU compute capability allowed.
+     * gpus_minimum_memory     - minimum GPU device memory in MB required.
+     * gpus_minimum_runtime    - minimum GPU runtime version (e.g. CUDA 12.0) required.
      * log              - not supported, as it has to be same for the whole dag
      * notification     - OK
      * noop_job         - OK (used for synchronizing jobs in graph)
@@ -693,6 +709,11 @@ public class Condor extends Namespace {
                 } else if (key.compareTo(GET_ENV_KEY) == 0) {
                     res = VALID_KEY;
                 } else if (key.compareTo(GRID_RESOURCE_KEY) == 0) {
+                    res = VALID_KEY;
+                } else if (key.compareTo(GPUS_MINIMUM_CAPABILITY_KEY) == 0
+                        || key.compareTo(GPUS_MAXIMUM_CAPABILITY_KEY) == 0
+                        || key.compareTo(GPUS_MINIMUM_MEMORY_KEY) == 0
+                        || key.compareTo(GPUS_MINIMUM_RUNTIME_KEY) == 0) {
                     res = VALID_KEY;
                 } else if (key.compareTo("globusscheduler") == 0
                         || key.compareTo("globusrsl") == 0) {

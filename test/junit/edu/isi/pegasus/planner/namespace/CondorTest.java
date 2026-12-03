@@ -80,6 +80,40 @@ public class CondorTest {
     }
 
     @Test
+    public void testCheckKeyValidGPUsMinimumCapability() {
+        assertThat(
+                condor.checkKey(Condor.GPUS_MINIMUM_CAPABILITY_KEY, "8.0"),
+                is(Namespace.VALID_KEY));
+    }
+
+    @Test
+    public void testCheckKeyValidGPUsMaximumCapability() {
+        assertThat(
+                condor.checkKey(Condor.GPUS_MAXIMUM_CAPABILITY_KEY, "8.0"),
+                is(Namespace.VALID_KEY));
+    }
+
+    @Test
+    public void testCheckKeyValidGPUsMinimumMemory() {
+        assertThat(
+                condor.checkKey(Condor.GPUS_MINIMUM_MEMORY_KEY, "12000"), is(Namespace.VALID_KEY));
+    }
+
+    @Test
+    public void testCheckKeyValidGPUsMinimumRuntime() {
+        assertThat(
+                condor.checkKey(Condor.GPUS_MINIMUM_RUNTIME_KEY, "12.0"), is(Namespace.VALID_KEY));
+    }
+
+    @Test
+    public void testGPUKeyNames() {
+        assertThat(Condor.GPUS_MINIMUM_CAPABILITY_KEY, is("gpus_minimum_capability"));
+        assertThat(Condor.GPUS_MAXIMUM_CAPABILITY_KEY, is("gpus_maximum_capability"));
+        assertThat(Condor.GPUS_MINIMUM_MEMORY_KEY, is("gpus_minimum_memory"));
+        assertThat(Condor.GPUS_MINIMUM_RUNTIME_KEY, is("gpus_minimum_runtime"));
+    }
+
+    @Test
     public void testCheckKeyNotPermittedArguments() {
         assertThat(condor.checkKey("arguments", "arg1 arg2"), is(Namespace.NOT_PERMITTED_KEY));
     }

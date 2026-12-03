@@ -568,6 +568,32 @@ where it is being run.
     | | Since : 4.6                               |                                                                    |
     | | Type :String                              |                                                                    |
     +---------------------------------------------+--------------------------------------------------------------------+
+    | | Property Key:                             | | Minimum GPU compute capability the job                           |
+    | | condor.gpus_minimum_capability            | | requires (e.g. 8.0). This is the GPU hardware                    |
+    | | Profile Key: gpus_minimum_capability      | | generation, not the CUDA library version.                        |
+    | | Scope : TC, SC, Abstract WF, Properties   |                                                                    |
+    | | Since : 6.0                               |                                                                    |
+    | | Type :String                              |                                                                    |
+    +---------------------------------------------+--------------------------------------------------------------------+
+    | | Property Key:                             | | Maximum GPU compute capability the job                           |
+    | | condor.gpus_maximum_capability            | | can use (e.g. 8.0). Set it equal to                              |
+    | | Profile Key: gpus_maximum_capability      | | gpus_minimum_capability to pin a GPU generation.                 |
+    | | Scope : TC, SC, Abstract WF, Properties   |                                                                    |
+    | | Since : 6.0                               |                                                                    |
+    | | Type :String                              |                                                                    |
+    +---------------------------------------------+--------------------------------------------------------------------+
+    | | Property Key: condor.gpus_minimum_memory  | | Minimum GPU device memory the job requires,                      |
+    | | Profile Key: gpus_minimum_memory          | | in MB unless units such as GB are appended                       |
+    | | Scope : TC, SC, Abstract WF, Properties   | | (e.g. 12000 or 12GB).                                            |
+    | | Since : 6.0                               |                                                                    |
+    | | Type :String                              |                                                                    |
+    +---------------------------------------------+--------------------------------------------------------------------+
+    | | Property Key: condor.gpus_minimum_runtime | | Minimum GPU runtime version the job                              |
+    | | Profile Key: gpus_minimum_runtime         | | requires (e.g. 12.0 for CUDA 12.0).                              |
+    | | Scope : TC, SC, Abstract WF, Properties   |                                                                    |
+    | | Since : 6.0                               |                                                                    |
+    | | Type :String                              |                                                                    |
+    +---------------------------------------------+--------------------------------------------------------------------+
     | | Property Key: condor.request_memory       | New in Condor 7.8.0 . Amount of memory a job requires.             |
     | | Profile Key: request_memory               |                                                                    |
     | | Scope : TC, SC, Abstract WF, Properties   |                                                                    |
