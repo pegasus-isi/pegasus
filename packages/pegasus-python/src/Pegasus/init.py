@@ -1,4 +1,8 @@
+import functools
+import importlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -36,22 +40,51 @@ def _find_pegasus_version():
     return shutil.which("pegasus-version") or "pegasus-version"
 
 
-#### Pegasus major_minor_version ####
-pegasus_major_minor_version = (
-    subprocess.check_output([_find_pegasus_version(), "-m"]).strip().decode("utf-8")
-)
+@functools.cache
+def get_pegasus_major_minor_version():
+    """Returns the MAJOR.MINOR version of Pegasus, as reported by pegasus-version -m"""
+    return (
+        subprocess.check_output([_find_pegasus_version(), "-m"]).strip().decode("utf-8")
+    )
 
-#### Url to Sites.py on pegasushub and Sites.py location ####
-pegasushub_site_catalogs_url = f"https://raw.githubusercontent.com/pegasushub/pegasus-site-catalogs/{pegasus_major_minor_version}/Sites.py"
-wf_sites = os.path.join(pegasushub_data_path, f"{pegasus_major_minor_version}/Sites.py")
+
+#### Site catalogs repository on pegasushub, with a branch per MAJOR.MINOR version ####
+pegasushub_site_catalogs_raw_url = (
+    "https://raw.githubusercontent.com/pegasushub/pegasus-site-catalogs/{version}"
+)
+pegasushub_site_catalogs_api_url = "https://api.github.com/repos/pegasushub/pegasus-site-catalogs/contents/conf?ref={version}"
+
+#### Sites module and the location of Sites.py, populated by load_sites() ####
+Sites = None
+wf_sites = None
 
 
 def update_site_catalogs(wf_sites):
+    url = (
+        pegasushub_site_catalogs_raw_url.format(
+            version=get_pegasus_major_minor_version()
+        )
+        + "/Sites.py"
+    )
     if not os.path.isfile(wf_sites):
         os.makedirs(wf_sites[: wf_sites.rfind("/")], exist_ok=True)
-        urllib.request.urlretrieve(pegasushub_site_catalogs_url, wf_sites)
+        urllib.request.urlretrieve(url, wf_sites)
     elif int(os.path.getmtime(wf_sites)) < time.time() - update_config_timeout:
-        urllib.request.urlretrieve(pegasushub_site_catalogs_url, wf_sites)
+        urllib.request.urlretrieve(url, wf_sites)
+
+
+def load_sites():
+    """Download (if required) Sites.py from pegasushub, and import it as the Sites module"""
+    global Sites, wf_sites
+    if Sites is None:
+        version_dir = os.path.join(
+            pegasushub_data_path, get_pegasus_major_minor_version()
+        )
+        wf_sites = os.path.join(version_dir, "Sites.py")
+        update_site_catalogs(wf_sites)
+        sys.path.insert(0, version_dir)
+        Sites = importlib.import_module("Sites")
+    return Sites
 
 
 #### Url to workflows on pegasushub ####
@@ -64,12 +97,6 @@ def update_workflow_list(wf_gallery):
         urllib.request.urlretrieve(pegasushub_workflows_url, wf_gallery)
     elif int(os.path.getmtime(wf_gallery)) < time.time() - update_config_timeout:
         urllib.request.urlretrieve(pegasushub_workflows_url, wf_gallery)
-
-
-#### Update Site Catalogs and load Sites ####
-update_site_catalogs(wf_sites)
-sys.path.insert(0, os.path.join(pegasushub_data_path, pegasus_major_minor_version))
-import Sites  # noqa: E402
 
 
 def console_select_workflow(workflows_available):
@@ -85,17 +112,6 @@ def console_select_workflow(workflows_available):
 
 
 def console_select_site(wf_dir):
-    site = None
-    project_name = ""
-    queue_name = ""
-    pegasus_home = ""
-    login_host = ""
-    transfer_endpoint = ""
-    shared_scratch = ""
-    storage_dir = ""
-    remote_shared_scratch = ""
-    share_filesystem_with_submit_node = False
-
     # default base directories for scratch and storage space
     # rooted in the wf dir where the example is created
     default_shared_scratch = os.path.join(os.getcwd(), wf_dir)
@@ -114,6 +130,32 @@ def console_select_site(wf_dir):
         show_default=True,
     )
     site = sites_available[site]["member"]
+
+    return console_site_details(site, default_shared_scratch, default_shared_storage)
+
+
+def console_site_details(
+    site, default_shared_scratch, default_shared_storage, prompt_parent_dir=False
+):
+    project_name = ""
+    queue_name = ""
+    pegasus_home = ""
+    login_host = ""
+    transfer_endpoint = ""
+    shared_scratch = ""
+    storage_dir = ""
+    remote_shared_scratch = ""
+    share_filesystem_with_submit_node = False
+
+    #### Insert parent dir for the scratch and output directories ####
+    if prompt_parent_dir:
+        default_shared_scratch = click.prompt(
+            "What's the parent directory for the workflow scratch and output directories",
+            default=default_shared_scratch,
+            type=click.Path(),
+            show_default=True,
+        )
+        default_shared_storage = default_shared_scratch
 
     #### Insert queue name ####
     if site in Sites.SitesRequireQueue:
@@ -184,12 +226,15 @@ def console_select_site(wf_dir):
     )
 
 
-def print_sites(sites_available):
+def print_sites(sites_available, first_option=None):
     click.echo(
         """###########################################################
 ###########   Available Execution Environments   ##########
 ###########################################################"""
     )
+
+    if first_option:
+        click.echo(f"1) {first_option}")
 
     for k in sites_available:
         click.echo(
@@ -465,6 +510,289 @@ def read_workflows(wf_gallery, site):
     return workflows_available
 
 
+#### GH-2280 setup of a site catalog for the user ####
+
+#### Default locations of the user properties file and the pegasus dir ####
+default_pegasus_dir = os.path.expanduser("~/.pegasus")
+default_pegasusrc = os.path.expanduser("~/.pegasusrc")
+
+#### Site catalog properties that setup manages in the user properties file ####
+SITE_CATALOG_FILE_PROPERTY = "pegasus.catalog.site.file"
+SITE_CATALOG_REPO_FILE_PROPERTY = "pegasus.catalog.site.repo.file"
+
+HOSTED_SITE_CATALOG_OPTION = "Centrally hosted site catalog"
+
+
+def backup_file(path):
+    """Copies path to a timestamped backup next to it, if path exists.
+
+    :return: the path to the backup, else None if there was nothing to backup
+    """
+    if not os.path.isfile(path):
+        return None
+
+    backup = f"{path}.{time.strftime('%Y%m%d%H%M%S')}.bak"
+    shutil.copy2(path, backup)
+    return backup
+
+
+def _property_key(line):
+    """Returns the key in a java properties file line, else None for comments and blank lines"""
+    line = line.strip()
+    if not line or line[0] in "#!":
+        return None
+
+    return re.split(r"\s*[=:\s]\s*", line, maxsplit=1)[0]
+
+
+def update_user_properties(pegasusrc, set_properties, remove_properties=()):
+    """Updates the properties in the user properties file, retaining all other lines.
+
+    Existing entries for the keys in set_properties and remove_properties are
+    removed, and the entries in set_properties are appended to the file.
+    """
+    lines = []
+    if os.path.isfile(pegasusrc):
+        with open(pegasusrc) as f:
+            lines = f.readlines()
+
+    managed = set(set_properties) | set(remove_properties)
+    lines = [line for line in lines if _property_key(line) not in managed]
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+
+    for key, value in set_properties.items():
+        lines.append(f"{key} = {value}\n")
+
+    with open(pegasusrc, "w") as f:
+        f.writelines(lines)
+
+
+def update_hosted_site_catalogs(conf_dir):
+    """Downloads the site catalogs hosted on pegasushub for this version of Pegasus to conf_dir.
+
+    A previously downloaded catalog is downloaded again only if it is older than
+    update_config_timeout. If the catalogs cannot be listed from GitHub, the
+    catalogs downloaded previously are used.
+
+    :return: sorted basenames of the site catalogs available in conf_dir
+    """
+    version = get_pegasus_major_minor_version()
+    os.makedirs(conf_dir, exist_ok=True)
+
+    try:
+        with urllib.request.urlopen(
+            pegasushub_site_catalogs_api_url.format(version=version), timeout=30
+        ) as response:
+            entries = json.load(response)
+        catalogs = sorted(
+            entry["name"]
+            for entry in entries
+            if entry.get("type") == "file" and entry["name"].endswith((".yml", ".yaml"))
+        )
+    except (OSError, ValueError) as e:
+        click.echo(f"Unable to list the hosted site catalogs on GitHub: {e}")
+        click.echo("Using the hosted site catalogs downloaded previously, if any")
+        return sorted(f for f in os.listdir(conf_dir) if f.endswith((".yml", ".yaml")))
+
+    base_url = pegasushub_site_catalogs_raw_url.format(version=version)
+    available = []
+    for catalog in catalogs:
+        path = os.path.join(conf_dir, catalog)
+        if (
+            not os.path.isfile(path)
+            or int(os.path.getmtime(path)) < time.time() - update_config_timeout
+        ):
+            try:
+                urllib.request.urlretrieve(f"{base_url}/conf/{catalog}", path)
+            except OSError as e:
+                click.echo(f"Unable to download hosted site catalog {catalog}: {e}")
+
+        if os.path.isfile(path):
+            available.append(catalog)
+
+    return available
+
+
+def read_hosted_site_catalog_info(path):
+    """Reads the display name, description and site names of a hosted site catalog.
+
+    The display name and description are read from the displayName and
+    description keys in the x-pegasus section of the catalog. The basename
+    of the catalog is used as the display name if one is not specified.
+    """
+    basename = os.path.basename(path)
+    info = {"file": basename, "display_name": basename, "description": "", "sites": []}
+
+    try:
+        with open(path) as f:
+            catalog = yaml.load(f)
+    except Exception:
+        return info
+
+    if not isinstance(catalog, dict):
+        return info
+
+    metadata = catalog.get("x-pegasus")
+    if isinstance(metadata, dict):
+        info["display_name"] = metadata.get("displayName") or basename
+        info["description"] = metadata.get("description") or ""
+
+    sites = catalog.get("sites")
+    if isinstance(sites, list):
+        info["sites"] = [
+            site["name"] for site in sites if isinstance(site, dict) and "name" in site
+        ]
+
+    return info
+
+
+def print_hosted_site_catalogs(catalogs_available):
+    click.echo(
+        """###########################################################
+###########   Centrally Hosted Site Catalogs     ##########
+###########################################################"""
+    )
+
+    for k in catalogs_available:
+        catalog = catalogs_available[k]
+        description = f" - {catalog['description']}" if catalog["description"] else ""
+        click.echo(f"{k}) {catalog['display_name']}{description}")
+
+    click.echo()
+    return
+
+
+def setup_hosted_site_catalog(pegasusrc):
+    conf_dir = os.path.join(
+        pegasushub_data_path, get_pegasus_major_minor_version(), "conf"
+    )
+    catalogs = update_hosted_site_catalogs(conf_dir)
+    if not catalogs:
+        click.echo("There are no centrally hosted site catalogs available.")
+        click.echo("Exiting...")
+        exit()
+
+    catalogs_available = {
+        i + 1: read_hosted_site_catalog_info(os.path.join(conf_dir, catalog))
+        for i, catalog in enumerate(catalogs)
+    }
+    print_hosted_site_catalogs(catalogs_available)
+
+    catalog = click.prompt(
+        "Select a site catalog",
+        default=1,
+        type=click.IntRange(1, len(catalogs_available)),
+        show_default=True,
+    )
+    catalog = catalogs_available[catalog]
+
+    backup = backup_file(pegasusrc)
+    if backup:
+        click.echo(f"Backed up {pegasusrc} to {backup}")
+
+    # a local site catalog overrides the entries in the hosted one,
+    # hence the property pointing to it is removed
+    update_user_properties(
+        pegasusrc,
+        {SITE_CATALOG_REPO_FILE_PROPERTY: catalog["file"]},
+        remove_properties=[SITE_CATALOG_FILE_PROPERTY],
+    )
+
+    click.echo(
+        f"Updated {pegasusrc} to use the centrally hosted site catalog {catalog['file']}"
+    )
+    if catalog["sites"]:
+        click.echo(f"The sites in the catalog are: {', '.join(catalog['sites'])}")
+
+    return
+
+
+def setup_local_site_catalog(site, pegasus_dir, pegasusrc):
+    (
+        site,
+        project_name,
+        queue_name,
+        pegasus_home,
+        shared_scratch,
+        storage_dir,
+        login_host,
+        transfer_endpoint,
+        remote_shared_scratch,
+    ) = console_site_details(site, pegasus_dir, pegasus_dir, prompt_parent_dir=True)
+
+    exec_site = Sites.MySite(
+        shared_scratch,
+        storage_dir,
+        site,
+        project_name=project_name,
+        queue_name=queue_name,
+        pegasus_home=pegasus_home,
+        login_host=login_host,
+        transfer_endpoint=transfer_endpoint,
+        remote_shared_scratch_parent_dir=remote_shared_scratch,
+    )
+
+    os.makedirs(pegasus_dir, exist_ok=True)
+    sites_file = os.path.join(pegasus_dir, "sites.yml")
+    if os.path.isfile(sites_file):
+        backup = backup_file(sites_file)
+        click.echo(f"Warning: {sites_file} already exists. Backed it up to {backup}")
+
+    # Sites.MySite writes out sites.yml in the current directory
+    old_dir = os.getcwd()
+    os.chdir(pegasus_dir)
+    try:
+        exec_site.write()
+    finally:
+        os.chdir(old_dir)
+
+    click.echo(f"Created site catalog {sites_file} for {site}")
+
+    backup = backup_file(pegasusrc)
+    if backup:
+        click.echo(f"Backed up {pegasusrc} to {backup}")
+
+    update_user_properties(
+        pegasusrc,
+        {SITE_CATALOG_FILE_PROPERTY: sites_file},
+        remove_properties=[SITE_CATALOG_REPO_FILE_PROPERTY],
+    )
+
+    click.echo(f"Updated {pegasusrc} to use the site catalog {sites_file}")
+    click.echo(f"The execution site in the catalog is: {exec_site.exec_site_name}")
+
+    return
+
+
+def console_setup(pegasus_dir, pegasusrc):
+    """Lets the user select a site catalog to use, and records it in the user properties file"""
+
+    # the hosted site catalog is the first option, followed by the
+    # execution environments for which a site catalog can be generated
+    sites_available = {
+        site.value + 1: {"name": site.name, "member": site}
+        for site in Sites.SitesAvailable
+    }
+    print_sites(sites_available, first_option=HOSTED_SITE_CATALOG_OPTION)
+
+    choice = click.prompt(
+        "Select an execution environment",
+        default=1,
+        type=click.IntRange(1, len(sites_available) + 1),
+        show_default=True,
+    )
+
+    if choice == 1:
+        setup_hosted_site_catalog(pegasusrc)
+    else:
+        setup_local_site_catalog(
+            sites_available[choice]["member"], pegasus_dir, pegasusrc
+        )
+
+    return
+
+
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
 
@@ -477,8 +805,14 @@ CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
     show_default=True,
     help="Workflow Gallery File.",
 )
-@click.argument("directory", type=click.Path(exists=False))
-def main(directory, workflow_gallery):
+@click.option(
+    "--setup",
+    is_flag=True,
+    default=False,
+    help="Select a site catalog to use for your workflows, and record it in ~/.pegasusrc.",
+)
+@click.argument("directory", type=click.Path(exists=False), required=False)
+def main(directory, workflow_gallery, setup):
     """Welcome to Pegasus Init.
 
     This tool is designed to be an interactive cli tool that generates
@@ -489,7 +823,22 @@ def main(directory, workflow_gallery):
     Some of the example workflows might overwrite the configuration
     Pegasus Init generates. Be cautious when executing commands that
     may alter the workflow and catalogs generated by Pegasus Init.
+
+    With --setup, it instead lets you select a centrally hosted site catalog,
+    or generate one in ~/.pegasus/sites.yml, to use for your workflows.
     """
+
+    if setup and directory:
+        raise click.UsageError("--setup does not take a DIRECTORY")
+
+    if not setup and not directory:
+        raise click.UsageError("Missing argument 'DIRECTORY'.")
+
+    load_sites()
+
+    if setup:
+        console_setup(default_pegasus_dir, default_pegasusrc)
+        return
 
     if os.path.isfile(directory) or os.path.isdir(directory):
         click.echo("The given directory name already exists")
