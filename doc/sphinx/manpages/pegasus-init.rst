@@ -38,7 +38,9 @@ You can select either
 
 - one of the execution environments listed. A site catalog for it is
   generated in **~/.pegasus/sites.yml**, and the property
-  **pegasus.catalog.site.file** is set to point to it.
+  **pegasus.catalog.site.file** is set to point to it. You are prompted
+  for the parent directory of the workflow scratch and output directories,
+  which defaults to the current working directory.
 
 Selecting one removes the property set for the other from **~/.pegasusrc**,
 as entries in a local site catalog override the entries in a hosted one.

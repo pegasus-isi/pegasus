@@ -719,7 +719,7 @@ def setup_local_site_catalog(site, pegasus_dir, pegasusrc):
         login_host,
         transfer_endpoint,
         remote_shared_scratch,
-    ) = console_site_details(site, pegasus_dir, pegasus_dir, prompt_parent_dir=True)
+    ) = console_site_details(site, os.getcwd(), os.getcwd(), prompt_parent_dir=True)
 
     exec_site = Sites.MySite(
         shared_scratch,
