@@ -144,12 +144,19 @@ Example usage:
   ###########   Available Execution Environments   ##########
   ###########################################################
   1) Local Machine Condor Pool
-  2) Local SLURM Cluster
-  3) Local LSF Cluster
+  2) Local HPC Cluster
+  3) Remote SLURM Cluster
   4) OLCF Summit from OLCF Headnode
   5) OLCF Summit from OLCF Hosted Kubernetes Pod
 
-  select an execution environment [1]:
+  Select an execution environment [1]:
+
+If you select the **Local HPC Cluster**, it then asks you for the
+scheduler the cluster is running.
+
+::
+
+  What type of scheduler is the cluster running (slurm, lsf, sge, pbs) [slurm]:
 
 
 Afterwards, it asks you to select one of the available workflow examples

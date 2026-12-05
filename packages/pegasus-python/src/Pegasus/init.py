@@ -118,20 +118,78 @@ def console_select_site(wf_dir):
     default_shared_storage = default_shared_scratch
 
     #### Select Site ####
-    sites_available = {
-        site.value: {"name": site.name, "member": site} for site in Sites.SitesAvailable
-    }
+    sites_available = get_site_options()
     print_sites(sites_available)
 
-    site = click.prompt(
+    choice = click.prompt(
         "Select an execution environment",
         default=1,
         type=click.IntRange(1, len(sites_available)),
         show_default=True,
     )
-    site = sites_available[site]["member"]
+    site = select_site_option(sites_available, choice)
 
     return console_site_details(site, default_shared_scratch, default_shared_storage)
+
+
+#### The local clusters presented as a single Local HPC Cluster option, ####
+#### keyed by scheduler, with the Sites.SitesAvailable member they map to ####
+LOCAL_HPC_CLUSTER_OPTION = "Local HPC Cluster"
+LOCAL_HPC_CLUSTER_SCHEDULERS = {
+    "slurm": "SLURM",
+    "lsf": "LSF",
+    "sge": "SGE",
+    "pbs": "PBS",
+}
+
+
+def get_local_hpc_cluster_schedulers():
+    """Returns the schedulers for a local HPC cluster that the downloaded Sites.py supports"""
+    return {
+        scheduler: member
+        for scheduler, member in LOCAL_HPC_CLUSTER_SCHEDULERS.items()
+        if member in Sites.SitesAvailable.__members__
+    }
+
+
+def get_site_options(start=1):
+    """Returns the execution environments to present to the user, numbered from start.
+
+    The local SLURM, LSF, SGE and PBS clusters are presented as a single Local HPC
+    Cluster option, in the position of the first of them. Its member is None,
+    as it is determined by asking the user for the scheduler.
+    """
+    options = {}
+    hpc_members = set(get_local_hpc_cluster_schedulers().values())
+    hpc_added = False
+    for site in Sites.SitesAvailable:
+        if site.name in hpc_members:
+            if hpc_added:
+                continue
+            hpc_added = True
+            option = {"label": LOCAL_HPC_CLUSTER_OPTION, "member": None}
+        else:
+            option = {"label": Sites.SitesAvailableDescription[site], "member": site}
+        options[start + len(options)] = option
+
+    return options
+
+
+def console_select_scheduler():
+    schedulers = get_local_hpc_cluster_schedulers()
+    scheduler = click.prompt(
+        "What type of scheduler is the cluster running",
+        default="slurm",
+        type=click.Choice(list(schedulers)),
+        show_default=True,
+    )
+    return Sites.SitesAvailable[schedulers[scheduler]]
+
+
+def select_site_option(sites_available, choice):
+    """Returns the Sites.SitesAvailable member for the option the user chose"""
+    site = sites_available[choice]["member"]
+    return site if site is not None else console_select_scheduler()
 
 
 def console_site_details(
@@ -237,9 +295,7 @@ def print_sites(sites_available, first_option=None):
         click.echo(f"1) {first_option}")
 
     for k in sites_available:
-        click.echo(
-            f"{k}) {Sites.SitesAvailableDescription[sites_available[k]['member']]}"
-        )
+        click.echo(f"{k}) {sites_available[k]['label']}")
 
     click.echo()
     return
@@ -770,10 +826,7 @@ def console_setup(pegasus_dir, pegasusrc):
 
     # the hosted site catalog is the first option, followed by the
     # execution environments for which a site catalog can be generated
-    sites_available = {
-        site.value + 1: {"name": site.name, "member": site}
-        for site in Sites.SitesAvailable
-    }
+    sites_available = get_site_options(start=2)
     print_sites(sites_available, first_option=HOSTED_SITE_CATALOG_OPTION)
 
     choice = click.prompt(
@@ -787,7 +840,7 @@ def console_setup(pegasus_dir, pegasusrc):
         setup_hosted_site_catalog(pegasusrc)
     else:
         setup_local_site_catalog(
-            sites_available[choice]["member"], pegasus_dir, pegasusrc
+            select_site_option(sites_available, choice), pegasus_dir, pegasusrc
         )
 
     return
