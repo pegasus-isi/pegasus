@@ -186,6 +186,50 @@ def console_select_scheduler():
     return Sites.SitesAvailable[schedulers[scheduler]]
 
 
+def console_gpu_details(site):
+    """Asks the user whether to configure the site for GPU jobs, and returns the
+    keyword arguments for Sites.MySite to add a gpu x-tag to the site. Returns an
+    empty dict if the site or the downloaded Sites.py does not support it."""
+    if site not in getattr(Sites, "SitesSupportGPU", []):
+        return {}
+
+    if not click.confirm(
+        "Do you want to configure the cluster for GPU jobs", default=False
+    ):
+        return {}
+
+    gpu_queue_name = click.prompt(
+        "What's the queue for the GPU jobs",
+        default="gpu",
+        show_default=True,
+    )
+    gpus = click.prompt(
+        "How many GPUs should each GPU job request",
+        default=1,
+        type=click.IntRange(min=1),
+        show_default=True,
+    )
+    gpu_glite_arguments = click.prompt(
+        "Any additional scheduler arguments for the GPU jobs (e.g. -C gpu)",
+        default="",
+        show_default=False,
+    )
+    gpu_container_arguments = click.prompt(
+        "Any additional container arguments for the GPU jobs"
+        " (--nv is added for Singularity/Apptainer)",
+        default="",
+        show_default=False,
+    )
+
+    return {
+        "gpu": True,
+        "gpu_queue_name": gpu_queue_name,
+        "gpus": gpus,
+        "gpu_glite_arguments": gpu_glite_arguments,
+        "gpu_container_arguments": gpu_container_arguments,
+    }
+
+
 def select_site_option(sites_available, choice):
     """Returns the Sites.SitesAvailable member for the option the user chose"""
     site = sites_available[choice]["member"]
@@ -776,6 +820,7 @@ def setup_local_site_catalog(site, pegasus_dir, pegasusrc):
         transfer_endpoint,
         remote_shared_scratch,
     ) = console_site_details(site, os.getcwd(), os.getcwd(), prompt_parent_dir=True)
+    gpu_details = console_gpu_details(site)
 
     exec_site = Sites.MySite(
         shared_scratch,
@@ -787,6 +832,7 @@ def setup_local_site_catalog(site, pegasus_dir, pegasusrc):
         login_host=login_host,
         transfer_endpoint=transfer_endpoint,
         remote_shared_scratch_parent_dir=remote_shared_scratch,
+        **gpu_details,
     )
 
     os.makedirs(pegasus_dir, exist_ok=True)
@@ -817,6 +863,11 @@ def setup_local_site_catalog(site, pegasus_dir, pegasusrc):
 
     click.echo(f"Updated {pegasusrc} to use the site catalog {sites_file}")
     click.echo(f"The execution site in the catalog is: {exec_site.exec_site_name}")
+    if gpu_details:
+        click.echo(
+            "To run a job on the GPUs, tag it as a gpu job e.g."
+            ' job.add_pegasus_profile(tag="gpu")'
+        )
 
     return
 

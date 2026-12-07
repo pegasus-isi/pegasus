@@ -57,12 +57,15 @@ class FakeMySite:
         self.target_site = target_site
         # like Sites.MySite, the execution site is always named compute
         self.exec_site_name = "compute"
+        self.gpu_kwargs = {k: v for k, v in kwargs.items() if k.startswith("gpu")}
 
     def write(self):
         # like Sites.MySite, write sites.yml in the current directory
         with open("sites.yml", "w") as f:
             f.write(f"target: {self.target_site.name}\n")
             f.write(f"scratch: {self.scratch_parent_dir}\n")
+            for key, value in self.gpu_kwargs.items():
+                f.write(f"{key}: {value}\n")
 
 
 @pytest.fixture
@@ -292,11 +295,10 @@ def test_setup_hosted_site_catalog(fake_sites, setup_dirs, monkeypatch):
     assert "/old/sites.yml" in backups[0].read_text()
 
 
-def test_setup_local_site_catalog(fake_sites, setup_dirs, tmp_path, monkeypatch):
+def test_setup_local_site_catalog(fake_sites, setup_dirs, tmp_path):
     pegasus_dir, pegasusrc = setup_dirs
-    workdir = tmp_path / "workdir"
-    workdir.mkdir()
-    monkeypatch.chdir(workdir)
+    # the tmp_path fixture in conftest.py makes it the current working directory
+    workdir = tmp_path
     pegasusrc.write_text("pegasus.catalog.site.repo.file = usc-discovery.yml\n")
     pegasus_dir.mkdir()
     (pegasus_dir / "sites.yml").write_text("old catalog")
@@ -396,3 +398,96 @@ def test_local_hpc_cluster_schedulers_limited_to_sites(fake_sites, monkeypatch):
         "lsf": "LSF",
         "sge": "SGE",
     }
+
+
+@pytest.fixture
+def gpu_sites(fake_sites, monkeypatch):
+    monkeypatch.setattr(
+        fake_sites,
+        "SitesSupportGPU",
+        [
+            FakeSitesAvailable.SLURM,
+            FakeSitesAvailable.LSF,
+            FakeSitesAvailable.SGE,
+            FakeSitesAvailable.PBS,
+        ],
+        raising=False,
+    )
+    return fake_sites
+
+
+def test_setup_local_hpc_cluster_without_gpu(gpu_sites, setup_dirs):
+    pegasus_dir, pegasusrc = setup_dirs
+
+    result = CliRunner().invoke(
+        init.main, ["--setup"], input=f"3\nlsf\n{pegasus_dir / 'wfs'}\n\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Do you want to configure the cluster for GPU jobs [y/N]" in result.output
+    assert "What's the queue for the GPU jobs" not in result.output
+    assert (pegasus_dir / "sites.yml").read_text() == (
+        f"target: LSF\nscratch: {pegasus_dir / 'wfs'}\n"
+    )
+    assert 'job.add_pegasus_profile(tag="gpu")' not in result.output
+
+
+def test_setup_local_hpc_cluster_with_gpu_defaults(gpu_sites, setup_dirs):
+    pegasus_dir, pegasusrc = setup_dirs
+
+    result = CliRunner().invoke(
+        init.main,
+        ["--setup"],
+        input=f"3\nlsf\n{pegasus_dir / 'wfs'}\ny\n\n\n\n\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "What's the queue for the GPU jobs [gpu]" in result.output
+    assert "How many GPUs should each GPU job request [1]" in result.output
+    assert (pegasus_dir / "sites.yml").read_text() == (
+        f"target: LSF\nscratch: {pegasus_dir / 'wfs'}\n"
+        "gpu: True\n"
+        "gpu_queue_name: gpu\n"
+        "gpus: 1\n"
+        "gpu_glite_arguments: \n"
+        "gpu_container_arguments: \n"
+    )
+    assert 'job.add_pegasus_profile(tag="gpu")' in result.output
+
+
+def test_setup_local_hpc_cluster_with_gpu(gpu_sites, setup_dirs):
+    pegasus_dir, pegasusrc = setup_dirs
+
+    # slurm requires a queue for the cpu jobs
+    result = CliRunner().invoke(
+        init.main,
+        ["--setup"],
+        input=f"3\n\n{pegasus_dir / 'wfs'}\nshared\ny\nregular\n0\n2\n-C gpu\n--nv\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    # 0 gpus is rejected, and the user is prompted again
+    assert "0 is not in the range x>=1" in result.output
+    assert (pegasus_dir / "sites.yml").read_text() == (
+        f"target: SLURM\nscratch: {pegasus_dir / 'wfs'}\n"
+        "gpu: True\n"
+        "gpu_queue_name: regular\n"
+        "gpus: 2\n"
+        "gpu_glite_arguments: -C gpu\n"
+        "gpu_container_arguments: --nv\n"
+    )
+
+
+def test_setup_gpu_not_asked_for_other_sites(gpu_sites, setup_dirs):
+    pegasus_dir, pegasusrc = setup_dirs
+
+    # option 2 is the condor pool
+    result = CliRunner().invoke(init.main, ["--setup"], input="2\n\n")
+
+    assert result.exit_code == 0, result.output
+    assert "GPU jobs" not in result.output
+
+
+def test_console_gpu_details_without_sites_support(fake_sites):
+    # a Sites.py downloaded from a branch that does not support gpu x-tags yet
+    assert init.console_gpu_details(FakeSitesAvailable.SLURM) == {}

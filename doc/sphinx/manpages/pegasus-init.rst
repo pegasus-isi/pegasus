@@ -42,6 +42,13 @@ You can select either
   for the parent directory of the workflow scratch and output directories,
   which defaults to the current working directory.
 
+  For a **Local HPC Cluster**, you are asked whether to configure the cluster
+  for GPU jobs. If you do, you are prompted for the queue for the GPU jobs,
+  the number of GPUs each job requests, and any additional scheduler
+  (**glite.arguments**) and container (**container.arguments**) arguments.
+  These are added as a **gpu** entry in the site's **x-tags**, and are applied
+  to jobs that have the Pegasus profile **tag** set to **gpu**.
+
 Selecting one removes the property set for the other from **~/.pegasusrc**,
 as entries in a local site catalog override the entries in a hosted one.
 Existing **~/.pegasusrc** and **~/.pegasus/sites.yml** files are backed up
