@@ -606,10 +606,12 @@ class Job:
                     logger.trace(
                         f"For job {self._exec_job_id} preferring {my_record['hostname']} {my_record['hostaddr']} over kickstart reported hostname {ks_hostname} {ks_hostaddr}"
                     )
-            elif self._host_id is not None:
+            elif "invocation" in my_record and self._host_id is not None:
                 # GH-2282 kickstart could not name the host (no reverse DNS for
                 # its address); use the name PegasusLite logged, else the host
-                # ends up in the database as "unknown"
+                # ends up in the database as "unknown". Multipart records also
+                # reach this point and must be left alone: a hostname on one
+                # collides with the job's own in the composite event.
                 my_record["hostname"] = self._host_id
                 if self._host_ip is not None:
                     my_record["hostaddr"] = self._host_ip

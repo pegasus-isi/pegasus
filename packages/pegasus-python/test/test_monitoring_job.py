@@ -138,3 +138,21 @@ def test_no_hostname_from_either_source_leaves_record_untouched(tmp_path):
     assert "hostname" not in record
     assert record["hostaddr"] == KS_IP
     assert job._host_id is None
+
+
+def test_pegasuslite_host_not_added_to_multipart_records(tmp_path):
+    # multipart records share the .out file with invocation records; a
+    # hostname on one collides with the job's own in the composite event
+    job = make_job(tmp_path, plite_stderr())
+    multipart = {"multipart": True, "transfer_attempts": [{"src_url": "a"}]}
+    record = invocation(hostname=None)
+
+    job.extract_job_info([multipart, record])
+
+    assert multipart == {"multipart": True, "transfer_attempts": [{"src_url": "a"}]}
+    assert record["hostname"] == PLITE_HOST
+
+    composite = job.create_composite_job_event({})
+    assert composite["hostname"] == PLITE_HOST
+    assert composite["transfer_attempts"] == [{"src_url": "a"}]
+    assert composite["invocations"][0]["hostname"] == PLITE_HOST
