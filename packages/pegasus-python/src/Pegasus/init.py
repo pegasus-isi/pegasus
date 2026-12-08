@@ -3,6 +3,7 @@ import importlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -360,8 +361,30 @@ def print_workflows(workflows_available):
     return
 
 
+def download_github_repo(organization, repo_name, dest, ref="HEAD"):
+    """Downloads the repository at the given ref (branch, tag or commit) from GitHub
+    into dest, retaining the permissions of the files, e.g. executable scripts"""
+    zip_url = f"https://github.com/{organization}/{repo_name}/archive/{ref}.zip"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        zip_path = os.path.join(tmp, "repo.zip")
+        urllib.request.urlretrieve(zip_url, zip_path)
+        with zipfile.ZipFile(zip_path) as zf:
+            for info in zf.infolist():
+                path = zf.extract(info, tmp)
+                # store st_mode (0 if not from Unix)
+                mode = info.external_attr >> 16
+                if mode:
+                    os.chmod(path, mode & 0o777)
+        extracted = next(
+            os.path.join(tmp, d)
+            for d in os.listdir(tmp)
+            if os.path.isdir(os.path.join(tmp, d))
+        )
+        shutil.move(extracted, dest)
+
+
 def clone_workflow(wf_dir, workflow):
-    zip_url = f"https://github.com/{workflow['organization']}/{workflow['repo_name']}/archive/HEAD.zip"
     dest = os.path.join(os.getcwd(), wf_dir, workflow["repo_name"])
 
     click.echo(
@@ -369,22 +392,7 @@ def clone_workflow(wf_dir, workflow):
     )
 
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            zip_path = os.path.join(tmp, "repo.zip")
-            urllib.request.urlretrieve(zip_url, zip_path)
-            with zipfile.ZipFile(zip_path) as zf:
-                for info in zf.infolist():
-                    path = zf.extract(info, tmp)
-                    # store st_mode (0 if not from Unix)
-                    mode = info.external_attr >> 16
-                    if mode:
-                        os.chmod(path, mode & 0o777)
-            extracted = next(
-                os.path.join(tmp, d)
-                for d in os.listdir(tmp)
-                if os.path.isdir(os.path.join(tmp, d))
-            )
-            shutil.move(extracted, dest)
+        download_github_repo(workflow["organization"], workflow["repo_name"], dest)
     except Exception:
         click.echo("This repository doesn't exist in this location or it's private.")
         click.echo("Exiting...")
@@ -897,10 +905,113 @@ def console_setup(pegasus_dir, pegasusrc):
     return
 
 
+#### GitHub repository forms accepted by pegasus-init run ####
+GITHUB_REPO_URL_RE = re.compile(
+    r"^(?:https?://github\.com/|git@github\.com:)"
+    r"(?P<organization>[\w.-]+)/(?P<repo_name>[\w.-]+?)(?:\.git)?"
+    r"(?:/tree/(?P<ref>.+?))?/?$"
+)
+GITHUB_REPO_SHORTHAND_RE = re.compile(
+    r"^(?P<organization>[\w.-]+)/(?P<repo_name>[\w.-]+?)(?:\.git)?$"
+)
+
+#### Generator used when a repository does not specify one in .pegasushub.yml ####
+DEFAULT_WORKFLOW_GENERATOR = "workflow_generator.py"
+
+
+def parse_github_repo(repo):
+    """Returns the (organization, repo_name, ref) for a GitHub repository given as
+    https://github.com/ORG/REPO[.git][/tree/REF], git@github.com:ORG/REPO.git or
+    ORG/REPO. The ref is None if the repository is not given as a /tree/ URL."""
+    match = GITHUB_REPO_URL_RE.match(repo) or GITHUB_REPO_SHORTHAND_RE.match(repo)
+    if not match:
+        raise click.BadParameter(
+            f"{repo} is not a GitHub repository. Expected "
+            "https://github.com/ORG/REPO, https://github.com/ORG/REPO/tree/REF "
+            "or ORG/REPO",
+            param_hint="'REPO'",
+        )
+
+    return (
+        match.group("organization"),
+        match.group("repo_name"),
+        match.groupdict().get("ref"),
+    )
+
+
+def find_workflow_generator(repo_dir):
+    """Returns the path of the workflow generator in a downloaded repository. It is
+    the scripts.generator in the repository's .pegasushub.yml, if specified, else
+    workflow_generator.py at the top of the repository"""
+    generator = DEFAULT_WORKFLOW_GENERATOR
+    pegasushub_config = os.path.join(repo_dir, ".pegasushub.yml")
+    if os.path.isfile(pegasushub_config):
+        with open(pegasushub_config) as f:
+            config = yaml.load(f) or {}
+        scripts = config.get("scripts") or {}
+        generator = scripts.get("generator") or generator
+
+    return os.path.join(repo_dir, generator)
+
+
+def workflow_generator_command(generator, generator_args):
+    """Returns the command to run the workflow generator with. A generator that is
+    not executable, but is a Python script, is run with the Python running pegasus-init"""
+    if os.access(generator, os.X_OK):
+        return [generator, *generator_args]
+
+    if generator.endswith(".py"):
+        return [sys.executable, generator, *generator_args]
+
+    raise click.ClickException(f"The workflow generator {generator} is not executable")
+
+
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
 
-@click.command(context_settings=CONTEXT_SETTINGS)
+class InitGroup(click.Group):
+    """Runs pegasus-init invoked the old way, without a subcommand, i.e.
+    pegasus-init [-w WORKFLOW_GALLERY] DIRECTORY, as the legacy subcommand"""
+
+    def parse_args(self, ctx, args):
+        if (
+            args
+            and args[0] not in self.commands
+            and args[0] not in ctx.help_option_names
+        ):
+            click.echo(
+                "Warning: pegasus-init without a subcommand is deprecated. "
+                "Use pegasus-init legacy instead.",
+                err=True,
+            )
+            args = ["legacy", *args]
+
+        return super().parse_args(ctx, args)
+
+
+@click.group(cls=InitGroup, context_settings=CONTEXT_SETTINGS)
+def main():
+    """Welcome to Pegasus Init.
+
+    Set up the site catalog to use for your workflows, and create workflows
+    from GitHub repositories, or from the example workflows at PegasusHub
+    ( https://pegasushub.github.io ).
+    """
+
+
+@main.command(context_settings=CONTEXT_SETTINGS)
+def setup():
+    """Select a site catalog to use for your workflows.
+
+    Select either a centrally hosted site catalog, or an execution environment
+    to generate a site catalog for in ~/.pegasus/sites.yml. The selection is
+    recorded in ~/.pegasusrc.
+    """
+    load_sites()
+    console_setup(default_pegasus_dir, default_pegasusrc)
+
+
+@main.command(context_settings=CONTEXT_SETTINGS)
 @click.option(
     "-w",
     "--workflow-gallery",
@@ -909,40 +1020,20 @@ CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
     show_default=True,
     help="Workflow Gallery File.",
 )
-@click.option(
-    "--setup",
-    is_flag=True,
-    default=False,
-    help="Select a site catalog to use for your workflows, and record it in ~/.pegasusrc.",
-)
-@click.argument("directory", type=click.Path(exists=False), required=False)
-def main(directory, workflow_gallery, setup):
-    """Welcome to Pegasus Init.
+@click.argument("directory", type=click.Path(exists=False))
+def legacy(directory, workflow_gallery):
+    """Interactively generate an example workflow in DIRECTORY.
 
-    This tool is designed to be an interactive cli tool that generates
-    example workflows, ready to be executed on common execution environments.
     The example workflows provided are a subset of the workflows available at
     PegasusHub ( https://pegasushub.github.io ), which are marked as examples.
+    You are asked for the execution environment, and a site catalog for it is
+    generated along with the workflow.
 
     Some of the example workflows might overwrite the configuration
     Pegasus Init generates. Be cautious when executing commands that
     may alter the workflow and catalogs generated by Pegasus Init.
-
-    With --setup, it instead lets you select a centrally hosted site catalog,
-    or generate one in ~/.pegasus/sites.yml, to use for your workflows.
     """
-
-    if setup and directory:
-        raise click.UsageError("--setup does not take a DIRECTORY")
-
-    if not setup and not directory:
-        raise click.UsageError("Missing argument 'DIRECTORY'.")
-
     load_sites()
-
-    if setup:
-        console_setup(default_pegasus_dir, default_pegasusrc)
-        return
 
     if os.path.isfile(directory) or os.path.isdir(directory):
         click.echo("The given directory name already exists")
@@ -989,6 +1080,91 @@ def main(directory, workflow_gallery, setup):
     )
 
     return
+
+
+@main.command(
+    context_settings={
+        **CONTEXT_SETTINGS,
+        # everything after REPO is passed to the workflow generator
+        "ignore_unknown_options": True,
+        "allow_interspersed_args": False,
+    }
+)
+@click.option(
+    "-d",
+    "--directory",
+    type=click.Path(),
+    default=None,
+    help="Directory to download the repository into.  [default: the repository name]",
+)
+@click.option(
+    "-r",
+    "--ref",
+    default=None,
+    help="Branch, tag or commit of the repository to download.  "
+    "[default: the default branch, or REF in a /tree/REF URL]",
+)
+@click.argument("repo")
+@click.argument("generator_args", nargs=-1, type=click.UNPROCESSED)
+def run(repo, directory, ref, generator_args):
+    """Download a GitHub repository and run its workflow generator.
+
+    Downloads the repository REPO, and runs its workflow generator in it with
+    GENERATOR_ARGS, the arguments given after REPO. The workflow generator is
+    the scripts.generator in the repository's .pegasushub.yml, else
+    workflow_generator.py. REPO is https://github.com/ORG/REPO,
+    https://github.com/ORG/REPO/tree/REF, or ORG/REPO.
+
+    \b
+    For example:
+      pegasus-init run https://github.com/pegasus-isi/pegasus-ptycho \\
+          --data-dir /data/experiment --site-catalog-file usc-discovery.yml \\
+          --fold-slice-dir /home/user/fold_slice
+
+    The site catalog to plan the workflow with can be set up with
+    pegasus-init setup.
+    """
+    organization, repo_name, url_ref = parse_github_repo(repo)
+    ref = ref or url_ref or "HEAD"
+    directory = directory or repo_name
+
+    # an explicit -- separating the generator arguments is optional
+    if generator_args and generator_args[0] == "--":
+        generator_args = generator_args[1:]
+
+    if os.path.exists(directory):
+        raise click.UsageError(f"{directory} already exists")
+
+    repo_url = f"https://github.com/{organization}/{repo_name}"
+    click.echo(
+        f"Fetching workflow from {repo_url}" + (f" at {ref}" if ref != "HEAD" else "")
+    )
+    try:
+        download_github_repo(organization, repo_name, directory, ref)
+    except Exception as e:
+        raise click.ClickException(
+            f"Unable to download {repo_url} at {ref}. The repository or the ref "
+            f"doesn't exist, or the repository is private: {e}"
+        )
+
+    generator = find_workflow_generator(directory)
+    if not os.path.isfile(generator):
+        raise click.ClickException(
+            f"{repo_url} does not have the workflow generator "
+            f"{os.path.relpath(generator, directory)}"
+        )
+
+    cmd = workflow_generator_command(os.path.abspath(generator), generator_args)
+    click.echo(f"Running the workflow generator in {directory}: {shlex.join(cmd)}")
+    result = subprocess.run(cmd, cwd=directory)
+    if result.returncode != 0:
+        click.echo(
+            f"The workflow generator failed with exit code {result.returncode}",
+            err=True,
+        )
+        sys.exit(result.returncode)
+
+    click.echo(f"Created the workflow in {directory}")
 
 
 if __name__ == "__main__":

@@ -245,16 +245,41 @@ def test_update_hosted_site_catalogs_falls_back_to_cache(tmp_path, monkeypatch):
     assert init.update_hosted_site_catalogs(str(conf_dir)) == ["usc-discovery.yml"]
 
 
-def test_main_setup_with_directory_is_an_error(fake_sites):
-    result = CliRunner().invoke(init.main, ["--setup", "wf-dir"])
-    assert result.exit_code == 2
-    assert "--setup does not take a DIRECTORY" in result.output
+def test_main_lists_subcommands():
+    result = CliRunner().invoke(init.main, ["--help"])
+    assert result.exit_code == 0, result.output
+    for subcommand in ("setup", "legacy", "run"):
+        assert subcommand in result.output
 
 
-def test_main_without_directory_is_an_error(fake_sites):
-    result = CliRunner().invoke(init.main, [])
+def test_main_without_subcommand_runs_legacy(fake_sites, tmp_path):
+    # the tmp_path fixture in conftest.py makes it the current working directory
+    (tmp_path / "wf-dir").mkdir()
+
+    result = CliRunner().invoke(init.main, ["wf-dir"])
+
+    assert "pegasus-init without a subcommand is deprecated" in result.output
+    assert "The given directory name already exists" in result.output
+
+
+def test_main_without_subcommand_passes_options_to_legacy(fake_sites, tmp_path):
+    (tmp_path / "wf-dir").mkdir()
+
+    result = CliRunner().invoke(init.main, ["-w", "gallery.yml", "wf-dir"])
+
+    assert "The given directory name already exists" in result.output
+
+
+def test_legacy_without_directory_is_an_error(fake_sites):
+    result = CliRunner().invoke(init.main, ["legacy"])
     assert result.exit_code == 2
     assert "Missing argument 'DIRECTORY'" in result.output
+
+
+def test_setup_does_not_take_a_directory(fake_sites):
+    result = CliRunner().invoke(init.main, ["setup", "wf-dir"])
+    assert result.exit_code == 2
+    assert "Got unexpected extra argument (wf-dir)" in result.output
 
 
 def test_setup_hosted_site_catalog(fake_sites, setup_dirs, monkeypatch):
@@ -274,7 +299,7 @@ def test_setup_hosted_site_catalog(fake_sites, setup_dirs, monkeypatch):
     )
 
     # option 1 is hosted site catalogs, then the second catalog listed
-    result = CliRunner().invoke(init.main, ["--setup"], input="1\n2\n")
+    result = CliRunner().invoke(init.main, ["setup"], input="1\n2\n")
 
     assert result.exit_code == 0, result.output
     assert "1) Centrally hosted site catalog" in result.output
@@ -305,7 +330,7 @@ def test_setup_local_site_catalog(fake_sites, setup_dirs, tmp_path):
 
     # option 2 is the condor pool, and the default parent dir, the current
     # working directory, is accepted
-    result = CliRunner().invoke(init.main, ["--setup"], input="2\n\n")
+    result = CliRunner().invoke(init.main, ["setup"], input="2\n\n")
 
     assert result.exit_code == 0, result.output
     sites_file = pegasus_dir / "sites.yml"
@@ -334,7 +359,7 @@ def test_get_site_options(fake_sites):
 
 
 def test_setup_lists_local_clusters_as_one_option(fake_sites, setup_dirs):
-    result = CliRunner().invoke(init.main, ["--setup"], input="2\n\n")
+    result = CliRunner().invoke(init.main, ["setup"], input="2\n\n")
 
     assert result.exit_code == 0, result.output
     assert "3) Local HPC Cluster" in result.output
@@ -351,7 +376,7 @@ def test_setup_local_hpc_cluster_defaults_to_slurm(fake_sites, setup_dirs):
     # option 3 is the local HPC cluster, the scheduler defaults to slurm,
     # which requires a queue
     result = CliRunner().invoke(
-        init.main, ["--setup"], input=f"3\n\n{pegasus_dir / 'wfs'}\nnormal\n"
+        init.main, ["setup"], input=f"3\n\n{pegasus_dir / 'wfs'}\nnormal\n"
     )
 
     assert result.exit_code == 0, result.output
@@ -370,7 +395,7 @@ def test_setup_local_hpc_cluster_scheduler(fake_sites, setup_dirs, scheduler, ta
     pegasus_dir, pegasusrc = setup_dirs
 
     result = CliRunner().invoke(
-        init.main, ["--setup"], input=f"3\n{scheduler}\n{pegasus_dir / 'wfs'}\n"
+        init.main, ["setup"], input=f"3\n{scheduler}\n{pegasus_dir / 'wfs'}\n"
     )
 
     assert result.exit_code == 0, result.output
@@ -381,7 +406,7 @@ def test_setup_local_hpc_cluster_rejects_unknown_scheduler(fake_sites, setup_dir
     pegasus_dir, pegasusrc = setup_dirs
 
     result = CliRunner().invoke(
-        init.main, ["--setup"], input=f"3\ntorque\nslurm\n{pegasus_dir}\nnormal\n"
+        init.main, ["setup"], input=f"3\ntorque\nslurm\n{pegasus_dir}\nnormal\n"
     )
 
     assert result.exit_code == 0, result.output
@@ -420,7 +445,7 @@ def test_setup_local_hpc_cluster_without_gpu(gpu_sites, setup_dirs):
     pegasus_dir, pegasusrc = setup_dirs
 
     result = CliRunner().invoke(
-        init.main, ["--setup"], input=f"3\nlsf\n{pegasus_dir / 'wfs'}\n\n"
+        init.main, ["setup"], input=f"3\nlsf\n{pegasus_dir / 'wfs'}\n\n"
     )
 
     assert result.exit_code == 0, result.output
@@ -437,7 +462,7 @@ def test_setup_local_hpc_cluster_with_gpu_defaults(gpu_sites, setup_dirs):
 
     result = CliRunner().invoke(
         init.main,
-        ["--setup"],
+        ["setup"],
         input=f"3\nlsf\n{pegasus_dir / 'wfs'}\ny\n\n\n\n\n",
     )
 
@@ -461,7 +486,7 @@ def test_setup_local_hpc_cluster_with_gpu(gpu_sites, setup_dirs):
     # slurm requires a queue for the cpu jobs
     result = CliRunner().invoke(
         init.main,
-        ["--setup"],
+        ["setup"],
         input=f"3\n\n{pegasus_dir / 'wfs'}\nshared\ny\nregular\n0\n2\n-C gpu\n--nv\n",
     )
 
@@ -482,7 +507,7 @@ def test_setup_gpu_not_asked_for_other_sites(gpu_sites, setup_dirs):
     pegasus_dir, pegasusrc = setup_dirs
 
     # option 2 is the condor pool
-    result = CliRunner().invoke(init.main, ["--setup"], input="2\n\n")
+    result = CliRunner().invoke(init.main, ["setup"], input="2\n\n")
 
     assert result.exit_code == 0, result.output
     assert "GPU jobs" not in result.output
@@ -491,3 +516,241 @@ def test_setup_gpu_not_asked_for_other_sites(gpu_sites, setup_dirs):
 def test_console_gpu_details_without_sites_support(fake_sites):
     # a Sites.py downloaded from a branch that does not support gpu x-tags yet
     assert init.console_gpu_details(FakeSitesAvailable.SLURM) == {}
+
+
+@pytest.mark.parametrize(
+    "repo, expected",
+    [
+        (
+            "https://github.com/pegasus-isi/pegasus-ptycho",
+            ("pegasus-isi", "pegasus-ptycho", None),
+        ),
+        (
+            "https://github.com/pegasus-isi/pegasus-ptycho/",
+            ("pegasus-isi", "pegasus-ptycho", None),
+        ),
+        (
+            "https://github.com/pegasus-isi/pegasus-ptycho.git",
+            ("pegasus-isi", "pegasus-ptycho", None),
+        ),
+        (
+            "git@github.com:pegasus-isi/pegasus-ptycho.git",
+            ("pegasus-isi", "pegasus-ptycho", None),
+        ),
+        (
+            "https://github.com/pegasus-isi/pegasus-ptycho/tree/v1.0",
+            ("pegasus-isi", "pegasus-ptycho", "v1.0"),
+        ),
+        (
+            "https://github.com/pegasus-isi/pegasus-ptycho/tree/feature/gpu",
+            ("pegasus-isi", "pegasus-ptycho", "feature/gpu"),
+        ),
+        ("pegasus-isi/pegasus-ptycho", ("pegasus-isi", "pegasus-ptycho", None)),
+    ],
+)
+def test_parse_github_repo(repo, expected):
+    assert init.parse_github_repo(repo) == expected
+
+
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "https://gitlab.com/pegasus-isi/pegasus-ptycho",
+        "pegasus-ptycho",
+        "https://github.com/pegasus-isi",
+    ],
+)
+def test_parse_github_repo_invalid(repo):
+    with pytest.raises(init.click.BadParameter):
+        init.parse_github_repo(repo)
+
+
+GENERATOR = """#!/bin/sh
+# records the arguments it is invoked with, and the directory it runs in
+printf '%s\\n' "$@" > args.txt
+pwd > cwd.txt
+exit ${GENERATOR_EXIT_CODE:-0}
+"""
+
+
+@pytest.fixture
+def fake_download(monkeypatch):
+    """Replaces the download from GitHub with a repository with a generator"""
+    downloads = []
+    files = {"workflow_generator.py": GENERATOR}
+
+    def download_github_repo(organization, repo_name, dest, ref="HEAD"):
+        downloads.append((organization, repo_name, dest, ref))
+        os.makedirs(dest)
+        for name, content in files.items():
+            path = os.path.join(dest, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(content)
+            if content.startswith("#!"):
+                os.chmod(path, 0o755)
+
+    monkeypatch.setattr(init, "download_github_repo", download_github_repo)
+    return SimpleNamespace(downloads=downloads, files=files)
+
+
+def test_run(fake_download, tmp_path):
+    result = CliRunner().invoke(
+        init.main,
+        [
+            "run",
+            "https://github.com/pegasus-isi/pegasus-ptycho",
+            "--data-dir",
+            "/data/my experiment",
+            "--site-catalog-file",
+            "usc-discovery.yml",
+            "-e",
+            "compute",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert fake_download.downloads == [
+        ("pegasus-isi", "pegasus-ptycho", "pegasus-ptycho", "HEAD")
+    ]
+    repo_dir = tmp_path / "pegasus-ptycho"
+    # the options after the repository are passed through to the generator,
+    # which runs in the downloaded repository
+    assert (repo_dir / "args.txt").read_text().splitlines() == [
+        "--data-dir",
+        "/data/my experiment",
+        "--site-catalog-file",
+        "usc-discovery.yml",
+        "-e",
+        "compute",
+    ]
+    assert os.path.samefile((repo_dir / "cwd.txt").read_text().strip(), repo_dir)
+    assert "Created the workflow in pegasus-ptycho" in result.output
+
+
+def test_run_options_before_repo(fake_download, tmp_path):
+    result = CliRunner().invoke(
+        init.main,
+        [
+            "run",
+            "-d",
+            "my-wf",
+            "--ref",
+            "v1.0",
+            "pegasus-isi/pegasus-ptycho",
+            "--",
+            "-d",
+            "x",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert fake_download.downloads == [
+        ("pegasus-isi", "pegasus-ptycho", "my-wf", "v1.0")
+    ]
+    # the -- separating the generator arguments is not passed to it, and the
+    # -d after the repository is for the generator
+    assert (tmp_path / "my-wf" / "args.txt").read_text().splitlines() == ["-d", "x"]
+
+
+def test_run_ref_from_tree_url(fake_download):
+    result = CliRunner().invoke(
+        init.main,
+        ["run", "https://github.com/pegasus-isi/pegasus-ptycho/tree/dev"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert fake_download.downloads[0][3] == "dev"
+    assert (
+        "Fetching workflow from https://github.com/pegasus-isi/pegasus-ptycho at dev"
+        in result.output
+    )
+
+
+def test_run_generator_from_pegasushub_config(fake_download, tmp_path):
+    fake_download.files.clear()
+    fake_download.files[".pegasushub.yml"] = "scripts:\n  generator: bin/generate.sh\n"
+    fake_download.files["bin/generate.sh"] = GENERATOR
+
+    result = CliRunner().invoke(init.main, ["run", "org/repo", "-a"])
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "repo" / "args.txt").read_text().splitlines() == ["-a"]
+
+
+def test_run_python_generator_that_is_not_executable(
+    fake_download, tmp_path, monkeypatch
+):
+    calls = []
+    monkeypatch.setattr(
+        init.subprocess,
+        "run",
+        lambda cmd, cwd: calls.append((cmd, cwd)) or SimpleNamespace(returncode=0),
+    )
+    fake_download.files["workflow_generator.py"] = "print('hello')\n"
+
+    result = CliRunner().invoke(init.main, ["run", "org/repo", "-a"])
+
+    assert result.exit_code == 0, result.output
+    assert calls == [
+        (
+            [
+                init.sys.executable,
+                os.path.abspath(os.path.join("repo", "workflow_generator.py")),
+                "-a",
+            ],
+            "repo",
+        )
+    ]
+
+
+def test_run_without_generator(fake_download):
+    fake_download.files.clear()
+    fake_download.files["README.md"] = "no generator here\n"
+
+    result = CliRunner().invoke(init.main, ["run", "org/repo"])
+
+    assert result.exit_code == 1
+    assert (
+        "https://github.com/org/repo does not have the workflow generator "
+        "workflow_generator.py" in result.output
+    )
+
+
+def test_run_generator_fails(fake_download, monkeypatch):
+    monkeypatch.setenv("GENERATOR_EXIT_CODE", "3")
+
+    result = CliRunner().invoke(init.main, ["run", "org/repo"])
+
+    assert result.exit_code == 3
+    assert "The workflow generator failed with exit code 3" in result.output
+    assert "Created the workflow" not in result.output
+
+
+def test_run_existing_directory(fake_download, tmp_path):
+    (tmp_path / "repo").mkdir()
+
+    result = CliRunner().invoke(init.main, ["run", "org/repo"])
+
+    assert result.exit_code == 2
+    assert "repo already exists" in result.output
+    assert fake_download.downloads == []
+
+
+def test_run_download_fails(monkeypatch):
+    def download_github_repo(organization, repo_name, dest, ref="HEAD"):
+        raise OSError("HTTP Error 404: Not Found")
+
+    monkeypatch.setattr(init, "download_github_repo", download_github_repo)
+
+    result = CliRunner().invoke(init.main, ["run", "org/repo"])
+
+    assert result.exit_code == 1
+    assert "Unable to download https://github.com/org/repo at HEAD" in result.output
+
+
+def test_run_invalid_repo():
+    result = CliRunner().invoke(init.main, ["run", "not-a-repo"])
+
+    assert result.exit_code == 2
+    assert "not-a-repo is not a GitHub repository" in result.output
