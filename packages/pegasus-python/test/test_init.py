@@ -574,8 +574,12 @@ exit ${GENERATOR_EXIT_CODE:-0}
 
 
 @pytest.fixture
-def fake_download(monkeypatch):
-    """Replaces the download from GitHub with a repository with a generator"""
+def fake_download(monkeypatch, tmp_path):
+    """Replaces the download from GitHub with a repository with a generator.
+
+    Depends on the tmp_path fixture in conftest.py, which makes it the current
+    working directory, so that the repository is never downloaded into the
+    directory the tests are run from."""
     downloads = []
     files = {"workflow_generator.py": GENERATOR}
 
@@ -737,7 +741,7 @@ def test_run_existing_directory(fake_download, tmp_path):
     assert fake_download.downloads == []
 
 
-def test_run_download_fails(monkeypatch):
+def test_run_download_fails(monkeypatch, tmp_path):
     def download_github_repo(organization, repo_name, dest, ref="HEAD"):
         raise OSError("HTTP Error 404: Not Found")
 
@@ -749,7 +753,7 @@ def test_run_download_fails(monkeypatch):
     assert "Unable to download https://github.com/org/repo at HEAD" in result.output
 
 
-def test_run_invalid_repo():
+def test_run_invalid_repo(tmp_path):
     result = CliRunner().invoke(init.main, ["run", "not-a-repo"])
 
     assert result.exit_code == 2
