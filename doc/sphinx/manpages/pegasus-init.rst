@@ -10,6 +10,7 @@ set up site catalogs and create workflows
       pegasus-init  [-h] setup
 
       pegasus-init  [-h] run [-d DIRECTORY] [-r REF]
+                    [--container IMAGE | --no-container] [-B SPEC]...
                     REPO [GENERATOR_ARGS...]
 
       pegasus-init  [-h] legacy [-w WORKFLOW_GALLERY] DIRECTORY
@@ -73,6 +74,31 @@ For example::
         --data-dir /data/experiment --site-catalog-file usc-discovery.yml \
         --fold-slice-dir /home/user/fold_slice
 
+Some workflow generators need tools that are only available in a container.
+A repository specifies the container to run its workflow generator in with a
+top level **container** in its *.pegasushub.yml*, either as just the image,
+or with the interpreter to run the generator with::
+
+    scripts:
+      generator: montage-workflow.py
+    container:
+      image: https://download.pegasus.isi.edu/containers/montage/montage-workflow-v3-20260810.sif
+      interpreter: python3.12
+
+The **container** is not under **scripts**, as **legacy** runs every entry
+in **scripts**. The workflow generator is then run in the container with
+**apptainer**, or **singularity** if **apptainer** is not installed. The
+current directory, and the repository directory if it is not in the current
+directory, are bind mounted at the same paths in the container. Use **-B**
+to bind mount other directories, e.g. the ones with the input data. A Python
+generator that is not executable is run with the *python3* in the container.
+The image is downloaded the first time it is used, and is cached by the
+container runtime after that. For example::
+
+    pegasus-init run https://github.com/pegasus-isi/montage-workflow-v3 \
+        --center "56.7 24.0" --degrees 2.0 \
+        --band dss:DSS2B:blue --band dss:DSS2R:green --band dss:DSS2IR:red
+
 **legacy**
 ----------
 
@@ -110,6 +136,23 @@ Options
 **-r** *REF*; \ **--ref** *REF*
    The branch, tag or commit of the repository to download. [default: the
    default branch of the repository, or *REF* if **REPO** is a /tree/*REF* URL]
+
+**--container** *IMAGE*
+   Run the workflow generator in the container *IMAGE*, instead of the
+   container in the repository's *.pegasushub.yml*, e.g. an image in a local
+   *.sif* file. The **interpreter** in *.pegasushub.yml* still applies. Can
+   also be used for a repository that does not specify a container.
+
+**--no-container**
+   Run the workflow generator without a container, even if the repository
+   specifies one, e.g. if the tools the generator needs are installed on
+   the host.
+
+**-B** *SPEC*; \ **--bind** *SPEC*
+   An additional bind mount for the container, as accepted by the
+   **--bind** option of **apptainer**, e.g. */scratch* or
+   */data:/mnt/data*. Can be given multiple times. Only for a workflow
+   generator that is run in a container.
 
 **REPO**
    The GitHub repository, given as *https://github.com/ORG/REPO*,

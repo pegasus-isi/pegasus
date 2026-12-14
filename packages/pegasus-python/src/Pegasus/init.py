@@ -939,24 +939,84 @@ def parse_github_repo(repo):
     )
 
 
+#### Container runtimes to run a workflow generator in, in order of preference ####
+CONTAINER_RUNTIMES = ["apptainer", "singularity"]
+
+
+def read_pegasushub_yml(repo_dir):
+    """Returns the contents of the .pegasushub.yml of a downloaded repository,
+    or an empty dict if the repository does not have one"""
+    pegasushub_config = os.path.join(repo_dir, ".pegasushub.yml")
+    if not os.path.isfile(pegasushub_config):
+        return {}
+
+    with open(pegasushub_config) as f:
+        return yaml.load(f) or {}
+
+
 def find_workflow_generator(repo_dir):
     """Returns the path of the workflow generator in a downloaded repository. It is
     the scripts.generator in the repository's .pegasushub.yml, if specified, else
     workflow_generator.py at the top of the repository"""
-    generator = DEFAULT_WORKFLOW_GENERATOR
-    pegasushub_config = os.path.join(repo_dir, ".pegasushub.yml")
-    if os.path.isfile(pegasushub_config):
-        with open(pegasushub_config) as f:
-            config = yaml.load(f) or {}
-        scripts = config.get("scripts") or {}
-        generator = scripts.get("generator") or generator
+    scripts = read_pegasushub_yml(repo_dir).get("scripts") or {}
+    generator = scripts.get("generator") or DEFAULT_WORKFLOW_GENERATOR
 
     return os.path.join(repo_dir, generator)
 
 
-def workflow_generator_command(generator, generator_args):
+def read_generator_container(repo_dir):
+    """Returns the container the workflow generator of a downloaded repository is to
+    be run in, as a dict with the image, and optionally the interpreter to run the
+    generator with, or None if the repository does not specify one. It is specified
+    by the top level container in the repository's .pegasushub.yml, as either
+
+        container: IMAGE
+
+    or
+
+        container:
+          image: IMAGE
+          interpreter: python3.12
+
+    It is not under scripts, as pegasus-init legacy runs every entry in scripts.
+    """
+    container = read_pegasushub_yml(repo_dir).get("container")
+    if not container:
+        return None
+
+    if isinstance(container, str):
+        container = {"image": container}
+
+    if not isinstance(container, dict) or not isinstance(container.get("image"), str):
+        raise click.ClickException(
+            f"The container in {os.path.join(repo_dir, '.pegasushub.yml')} must be "
+            "an image, or have an image, and optionally an interpreter"
+        )
+
+    return {"image": container["image"], "interpreter": container.get("interpreter")}
+
+
+def find_container_runtime():
+    """Returns the path of the container runtime to run a workflow generator in"""
+    for runtime in CONTAINER_RUNTIMES:
+        path = shutil.which(runtime)
+        if path:
+            return path
+
+    raise click.ClickException(
+        f"The workflow generator has to be run in a container, but neither "
+        f"{' nor '.join(CONTAINER_RUNTIMES)} is installed. Install one of them, or "
+        "use --no-container to run the workflow generator without a container"
+    )
+
+
+def workflow_generator_command(generator, generator_args, interpreter=None):
     """Returns the command to run the workflow generator with. A generator that is
-    not executable, but is a Python script, is run with the Python running pegasus-init"""
+    not executable, but is a Python script, is run with the Python running pegasus-init.
+    If an interpreter is given, the generator is run with it."""
+    if interpreter:
+        return [interpreter, generator, *generator_args]
+
     if os.access(generator, os.X_OK):
         return [generator, *generator_args]
 
@@ -964,6 +1024,39 @@ def workflow_generator_command(generator, generator_args):
         return [sys.executable, generator, *generator_args]
 
     raise click.ClickException(f"The workflow generator {generator} is not executable")
+
+
+def container_workflow_generator_command(
+    runtime, image, repo_dir, generator, generator_args, interpreter=None, binds=()
+):
+    """Returns the command to run the workflow generator in a container. The current
+    directory and the repository directory are bind mounted at the same paths in
+    the container, along with binds, so that the generator, and the files it reads
+    and writes there, are at the same paths as on the host."""
+    cwd = os.getcwd()
+    repo_dir = os.path.abspath(repo_dir)
+    bind_paths = [cwd]
+    if os.path.commonpath([cwd, repo_dir]) != cwd:
+        bind_paths.append(repo_dir)
+    bind_paths.extend(binds)
+
+    if not interpreter and not os.access(generator, os.X_OK):
+        if not generator.endswith(".py"):
+            raise click.ClickException(
+                f"The workflow generator {generator} is not executable"
+            )
+        # the Python running pegasus-init is not in the container
+        interpreter = "python3"
+
+    cmd = [runtime, "exec"]
+    for bind in bind_paths:
+        cmd.extend(["--bind", bind])
+    cmd.append(image)
+    if interpreter:
+        cmd.append(interpreter)
+    cmd.extend([generator, *generator_args])
+
+    return cmd
 
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
@@ -1105,9 +1198,33 @@ def legacy(directory, workflow_gallery):
     help="Branch, tag or commit of the repository to download.  "
     "[default: the default branch, or REF in a /tree/REF URL]",
 )
+@click.option(
+    "--container",
+    "container_image",
+    metavar="IMAGE",
+    default=None,
+    help="Run the workflow generator in the container IMAGE, instead of the "
+    "container in the repository's .pegasushub.yml, e.g. a local .sif file.",
+)
+@click.option(
+    "--no-container",
+    is_flag=True,
+    default=False,
+    help="Run the workflow generator without a container, even if the repository "
+    "specifies one.",
+)
+@click.option(
+    "-B",
+    "--bind",
+    "binds",
+    metavar="SPEC",
+    multiple=True,
+    help="Additional bind mount for the container, e.g. /scratch or "
+    "/data:/mnt/data. Can be given multiple times.",
+)
 @click.argument("repo")
 @click.argument("generator_args", nargs=-1, type=click.UNPROCESSED)
-def run(repo, directory, ref, generator_args):
+def run(repo, directory, ref, container_image, no_container, binds, generator_args):
     """Download a GitHub repository and run its workflow generator.
 
     Downloads the repository REPO, and runs its workflow generator in it with
@@ -1122,9 +1239,16 @@ def run(repo, directory, ref, generator_args):
           --data-dir /data/experiment --site-catalog-file usc-discovery.yml \\
           --fold-slice-dir /home/user/fold_slice
 
+    If the repository's .pegasushub.yml specifies a container, the workflow
+    generator is run in it with apptainer, or singularity. The current
+    directory and the repository directory are bind mounted in the container.
+
     The site catalog to plan the workflow with can be set up with
     pegasus-init setup.
     """
+    if container_image and no_container:
+        raise click.UsageError("--container and --no-container cannot be combined")
+
     organization, repo_name, url_ref = parse_github_repo(repo)
     ref = ref or url_ref or "HEAD"
     directory = directory or repo_name
@@ -1163,7 +1287,37 @@ def run(repo, directory, ref, generator_args):
             f"{os.path.relpath(generator, directory)}"
         )
 
-    cmd = workflow_generator_command(os.path.abspath(generator), generator_args)
+    generator = os.path.abspath(generator)
+    container = None if no_container else read_generator_container(directory)
+    if container_image:
+        # the interpreter in .pegasushub.yml still applies to the image given
+        container = {
+            "image": container_image,
+            "interpreter": (container or {}).get("interpreter"),
+        }
+
+    if container:
+        if "://" in container["image"]:
+            click.echo(
+                f"The container {container['image']} is downloaded the first time "
+                "it is used, which may take a while"
+            )
+        cmd = container_workflow_generator_command(
+            find_container_runtime(),
+            container["image"],
+            directory,
+            generator,
+            generator_args,
+            interpreter=container["interpreter"],
+            binds=binds,
+        )
+    else:
+        if binds:
+            raise click.UsageError(
+                "--bind is only for a workflow generator that is run in a container"
+            )
+        cmd = workflow_generator_command(generator, generator_args)
+
     click.echo(f"Running the workflow generator in {directory}: {shlex.join(cmd)}")
     result = subprocess.run(cmd, cwd=directory)
     if result.returncode != 0:

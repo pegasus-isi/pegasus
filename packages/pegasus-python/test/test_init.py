@@ -791,3 +791,274 @@ def test_run_invalid_repo(tmp_path):
 
     assert result.exit_code == 2
     assert "not-a-repo is not a GitHub repository" in result.output
+
+
+MONTAGE_PEGASUSHUB_YML = """scripts:
+  generator: montage-workflow.py
+container:
+  image: https://download.pegasus.isi.edu/containers/montage/montage.sif
+  interpreter: python3.12
+"""
+
+
+@pytest.mark.parametrize(
+    "pegasushub_yml, expected",
+    [
+        (None, None),
+        ("scripts:\n  generator: generate.sh\n", None),
+        ("container: montage.sif\n", {"image": "montage.sif", "interpreter": None}),
+        (
+            MONTAGE_PEGASUSHUB_YML,
+            {
+                "image": "https://download.pegasus.isi.edu/containers/montage/montage.sif",
+                "interpreter": "python3.12",
+            },
+        ),
+    ],
+)
+def test_read_generator_container(tmp_path, pegasushub_yml, expected):
+    if pegasushub_yml is not None:
+        (tmp_path / ".pegasushub.yml").write_text(pegasushub_yml)
+
+    assert init.read_generator_container(str(tmp_path)) == expected
+
+
+@pytest.mark.parametrize(
+    "pegasushub_yml",
+    ["container:\n  interpreter: python3\n", "container:\n  - montage.sif\n"],
+)
+def test_read_generator_container_invalid(tmp_path, pegasushub_yml):
+    (tmp_path / ".pegasushub.yml").write_text(pegasushub_yml)
+
+    with pytest.raises(init.click.ClickException, match="must be an image"):
+        init.read_generator_container(str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "installed, expected",
+    [
+        ({"apptainer", "singularity"}, "/usr/bin/apptainer"),
+        ({"singularity"}, "/usr/bin/singularity"),
+    ],
+)
+def test_find_container_runtime(monkeypatch, installed, expected):
+    monkeypatch.setattr(
+        init.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in installed else None,
+    )
+
+    assert init.find_container_runtime() == expected
+
+
+def test_find_container_runtime_not_installed(monkeypatch):
+    monkeypatch.setattr(init.shutil, "which", lambda name: None)
+
+    with pytest.raises(
+        init.click.ClickException, match="neither apptainer nor singularity"
+    ):
+        init.find_container_runtime()
+
+
+def _write_generator(path, content=GENERATOR, executable=True):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    if executable:
+        path.chmod(0o755)
+    return str(path)
+
+
+def test_container_workflow_generator_command(tmp_path):
+    # the tmp_path fixture in conftest.py makes it the current working directory
+    cwd = os.getcwd()
+    generator = _write_generator(tmp_path / "repo" / "montage-workflow.py")
+
+    cmd = init.container_workflow_generator_command(
+        "/usr/bin/apptainer",
+        "montage.sif",
+        "repo",
+        generator,
+        ["--degrees", "2.0"],
+        interpreter="python3.12",
+        binds=["/scratch", "/data:/mnt/data"],
+    )
+
+    # the repository is in the current directory, so it is not bound separately
+    assert cmd == [
+        "/usr/bin/apptainer",
+        "exec",
+        "--bind",
+        cwd,
+        "--bind",
+        "/scratch",
+        "--bind",
+        "/data:/mnt/data",
+        "montage.sif",
+        "python3.12",
+        generator,
+        "--degrees",
+        "2.0",
+    ]
+
+
+def test_container_workflow_generator_command_repo_outside_cwd(tmp_path):
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    os.chdir(cwd)
+    repo_dir = tmp_path / "repo"
+    generator = _write_generator(repo_dir / "workflow_generator.py")
+
+    cmd = init.container_workflow_generator_command(
+        "apptainer", "img.sif", str(repo_dir), generator, []
+    )
+
+    # the executable generator is run directly, using its shebang in the container
+    assert cmd == [
+        "apptainer",
+        "exec",
+        "--bind",
+        str(cwd),
+        "--bind",
+        str(repo_dir),
+        "img.sif",
+        generator,
+    ]
+
+
+def test_container_workflow_generator_command_python_not_executable(tmp_path):
+    generator = _write_generator(
+        tmp_path / "repo" / "workflow_generator.py", executable=False
+    )
+
+    cmd = init.container_workflow_generator_command(
+        "apptainer", "img.sif", "repo", generator, ["-a"]
+    )
+
+    # run with the python3 in the container, not the Python running pegasus-init
+    assert cmd[-3:] == ["python3", generator, "-a"]
+
+
+@pytest.fixture
+def capture_run(monkeypatch):
+    """Records the commands run with subprocess.run, instead of running them"""
+    calls = []
+    monkeypatch.setattr(
+        init.subprocess,
+        "run",
+        lambda cmd, cwd: calls.append((cmd, cwd)) or SimpleNamespace(returncode=0),
+    )
+    return calls
+
+
+@pytest.fixture
+def apptainer(monkeypatch):
+    monkeypatch.setattr(
+        init.shutil,
+        "which",
+        lambda name: "/usr/bin/apptainer" if name == "apptainer" else None,
+    )
+
+
+@pytest.fixture
+def montage_download(fake_download):
+    fake_download.files.clear()
+    fake_download.files[".pegasushub.yml"] = MONTAGE_PEGASUSHUB_YML
+    fake_download.files["montage-workflow.py"] = GENERATOR
+    return fake_download
+
+
+def test_run_in_container(montage_download, apptainer, capture_run, tmp_path):
+    result = CliRunner().invoke(
+        init.main,
+        [
+            "run",
+            "-B",
+            "/scratch",
+            "https://github.com/pegasus-isi/montage-workflow-v3/tree/master",
+            "--degrees",
+            "2.0",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "is downloaded the first time it is used" in result.output
+    generator = os.path.abspath(
+        os.path.join("montage-workflow-v3", "montage-workflow.py")
+    )
+    assert capture_run == [
+        (
+            [
+                "/usr/bin/apptainer",
+                "exec",
+                "--bind",
+                os.getcwd(),
+                "--bind",
+                "/scratch",
+                "https://download.pegasus.isi.edu/containers/montage/montage.sif",
+                "python3.12",
+                generator,
+                "--degrees",
+                "2.0",
+            ],
+            "montage-workflow-v3",
+        )
+    ]
+
+
+def test_run_container_override(montage_download, apptainer, capture_run):
+    result = CliRunner().invoke(
+        init.main, ["run", "--container", "/images/montage.sif", "org/repo"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "is downloaded the first time it is used" not in result.output
+    cmd, cwd = capture_run[0]
+    # the interpreter in .pegasushub.yml still applies to the image given
+    assert cmd[4:6] == ["/images/montage.sif", "python3.12"]
+
+
+def test_run_container_for_repo_without_one(fake_download, apptainer, capture_run):
+    result = CliRunner().invoke(
+        init.main, ["run", "--container", "img.sif", "org/repo"]
+    )
+
+    assert result.exit_code == 0, result.output
+    cmd, cwd = capture_run[0]
+    assert cmd[:5] == ["/usr/bin/apptainer", "exec", "--bind", os.getcwd(), "img.sif"]
+    assert cmd[5] == os.path.abspath(os.path.join("repo", "workflow_generator.py"))
+
+
+def test_run_no_container(montage_download, tmp_path):
+    result = CliRunner().invoke(init.main, ["run", "--no-container", "org/repo", "-a"])
+
+    assert result.exit_code == 0, result.output
+    # the generator is run on the host, in the downloaded repository
+    assert (tmp_path / "repo" / "args.txt").read_text().splitlines() == ["-a"]
+
+
+def test_run_container_and_no_container(fake_download):
+    result = CliRunner().invoke(
+        init.main, ["run", "--container", "img.sif", "--no-container", "org/repo"]
+    )
+
+    assert result.exit_code == 2
+    assert "--container and --no-container cannot be combined" in result.output
+    assert fake_download.downloads == []
+
+
+def test_run_bind_without_container(fake_download):
+    result = CliRunner().invoke(init.main, ["run", "-B", "/scratch", "org/repo"])
+
+    assert result.exit_code == 2
+    assert "--bind is only for a workflow generator that is run in a container" in (
+        result.output
+    )
+
+
+def test_run_container_runtime_not_installed(montage_download, monkeypatch):
+    monkeypatch.setattr(init.shutil, "which", lambda name: None)
+
+    result = CliRunner().invoke(init.main, ["run", "org/repo"])
+
+    assert result.exit_code == 1
+    assert "neither apptainer nor singularity is installed" in result.output
