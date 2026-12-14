@@ -1095,7 +1095,8 @@ def legacy(directory, workflow_gallery):
     "--directory",
     type=click.Path(),
     default=None,
-    help="Directory to download the repository into.  [default: the repository name]",
+    help="Directory to download the repository into. If it exists, it is used "
+    "instead of downloading the repository again.  [default: the repository name]",
 )
 @click.option(
     "-r",
@@ -1132,25 +1133,33 @@ def run(repo, directory, ref, generator_args):
     if generator_args and generator_args[0] == "--":
         generator_args = generator_args[1:]
 
-    if os.path.exists(directory):
-        raise click.UsageError(f"{directory} already exists")
-
     repo_url = f"https://github.com/{organization}/{repo_name}"
-    click.echo(
-        f"Fetching workflow from {repo_url}" + (f" at {ref}" if ref != "HEAD" else "")
-    )
-    try:
-        download_github_repo(organization, repo_name, directory, ref)
-    except Exception as e:
-        raise click.ClickException(
-            f"Unable to download {repo_url} at {ref}. The repository or the ref "
-            f"doesn't exist, or the repository is private: {e}"
+    if os.path.isdir(directory):
+        # e.g. the repository was downloaded by an earlier run
+        click.echo(
+            f"Warning: {directory} already exists. Using it, instead of "
+            f"downloading {repo_url} again",
+            err=True,
         )
+    elif os.path.exists(directory):
+        raise click.UsageError(f"{directory} already exists, and is not a directory")
+    else:
+        click.echo(
+            f"Fetching workflow from {repo_url}"
+            + (f" at {ref}" if ref != "HEAD" else "")
+        )
+        try:
+            download_github_repo(organization, repo_name, directory, ref)
+        except Exception as e:
+            raise click.ClickException(
+                f"Unable to download {repo_url} at {ref}. The repository or the ref "
+                f"doesn't exist, or the repository is private: {e}"
+            )
 
     generator = find_workflow_generator(directory)
     if not os.path.isfile(generator):
         raise click.ClickException(
-            f"{repo_url} does not have the workflow generator "
+            f"{directory} does not have the workflow generator "
             f"{os.path.relpath(generator, directory)}"
         )
 

@@ -716,8 +716,8 @@ def test_run_without_generator(fake_download):
 
     assert result.exit_code == 1
     assert (
-        "https://github.com/org/repo does not have the workflow generator "
-        "workflow_generator.py" in result.output
+        "repo does not have the workflow generator workflow_generator.py"
+        in result.output
     )
 
 
@@ -732,12 +732,45 @@ def test_run_generator_fails(fake_download, monkeypatch):
 
 
 def test_run_existing_directory(fake_download, tmp_path):
-    (tmp_path / "repo").mkdir()
+    # downloaded by an earlier run, and the generator then edited by the user
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    generator = repo_dir / "workflow_generator.py"
+    generator.write_text(GENERATOR.replace("args.txt", "edited-args.txt"))
+    generator.chmod(0o755)
+
+    result = CliRunner().invoke(init.main, ["run", "org/repo", "-a"])
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "Warning: repo already exists. Using it, instead of downloading "
+        "https://github.com/org/repo again" in result.output
+    )
+    assert "Fetching workflow" not in result.output
+    assert fake_download.downloads == []
+    assert (repo_dir / "edited-args.txt").read_text().splitlines() == ["-a"]
+
+
+def test_run_existing_directory_without_generator(fake_download, tmp_path):
+    (tmp_path / "my-wf").mkdir()
+
+    result = CliRunner().invoke(init.main, ["run", "-d", "my-wf", "org/repo"])
+
+    assert result.exit_code == 1
+    assert fake_download.downloads == []
+    assert (
+        "my-wf does not have the workflow generator workflow_generator.py"
+        in result.output
+    )
+
+
+def test_run_existing_file(fake_download, tmp_path):
+    (tmp_path / "repo").write_text("")
 
     result = CliRunner().invoke(init.main, ["run", "org/repo"])
 
     assert result.exit_code == 2
-    assert "repo already exists" in result.output
+    assert "repo already exists, and is not a directory" in result.output
     assert fake_download.downloads == []
 
 

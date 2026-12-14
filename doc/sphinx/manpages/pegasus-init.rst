@@ -102,7 +102,9 @@ Options
 ---------------
 
 **-d** *DIRECTORY*; \ **--directory** *DIRECTORY*
-   The directory to download the repository into. It must not exist.
+   The directory to download the repository into. If it already exists,
+   e.g. from an earlier **run**, a warning is printed, and it is used
+   instead of downloading the repository again.
    [default: the name of the repository]
 
 **-r** *REF*; \ **--ref** *REF*
