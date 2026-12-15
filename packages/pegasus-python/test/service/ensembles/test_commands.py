@@ -201,6 +201,9 @@ class TestServerCommand:
             "check_environment",
             side_effect=commands.manager.EMError("no pegasus"),
         )
+        mocker.patch.object(
+            commands.manager, "init_master_db", return_value="/home/u/workflow.db"
+        )
         mocker.patch.object(commands, "_port_available", return_value=True)
 
         seen = {}
@@ -295,6 +298,34 @@ class TestServerCommand:
         with pytest.raises(SystemExit):
             self._run("--port", "18128")
         assert _config.read_em_runtime() is None
+
+    def test_initializes_master_db(self, server):
+        self._run("--port", "18128")
+        commands.manager.init_master_db.assert_called_once_with()
+
+    def test_master_db_init_failure(self, server, caplog):
+        commands.manager.init_master_db.side_effect = commands.manager.EMError(
+            "Unable to initialize master database /x/workflow.db: boom"
+        )
+        with pytest.raises(SystemExit) as e:
+            self._run("--port", "18128")
+        assert e.value.code == 1
+        assert "Unable to initialize master database" in caplog.text
+        assert "port" not in server
+        assert _config.read_em_runtime() is None
+
+    def test_master_db_not_initialized_already_running(self, server, mocker):
+        _config.write_em_runtime(18131, "other", pid=os.getpid() + 1)
+        mocker.patch.object(commands, "is_process_alive", return_value=True)
+        with pytest.raises(SystemExit):
+            self._run("--port", "18128")
+        commands.manager.init_master_db.assert_not_called()
+
+    def test_reloader_child_skips_master_db_init(self, server, monkeypatch):
+        _config.write_em_runtime(18128, "parent-token", pid=os.getpid() + 1)
+        monkeypatch.setenv("WERKZEUG_RUN_MAIN", "true")
+        self._run("--port", "18128")
+        commands.manager.init_master_db.assert_not_called()
 
 
 class TestStopCommand:
