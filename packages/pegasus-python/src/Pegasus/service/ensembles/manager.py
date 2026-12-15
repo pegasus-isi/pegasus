@@ -72,6 +72,37 @@ def check_environment():
     get_condor_bin()
 
 
+def init_master_db():
+    """Create the user's master database, or upgrade it to the current schema.
+
+    Same as ``pegasus-db-admin create``; safe to call on an existing, an empty
+    or a missing ``~/.pegasus/workflow.db``.
+
+    :return: path to the master database
+    :raises EMError: if the database cannot be created or upgraded
+    """
+    from Pegasus.db.admin.admin_loader import DBAdminError
+
+    u = user.get_user_by_uid(os.getuid())
+    path = u.get_master_db()
+    try:
+        os.makedirs(u.get_pegasus_dir(), mode=0o755, exist_ok=True)
+        session = connection.connect(
+            u.get_master_db_url(),
+            create=True,
+            db_type=connection.DBType.MASTER,
+            verbose=False,
+            print_version=False,
+        )
+    except (OSError, connection.ConnectionError, DBAdminError) as e:
+        raise EMError(f"Unable to initialize master database {path}: {e}") from e
+
+    engine = session.get_bind()
+    session.close()
+    engine.dispose()
+    return path
+
+
 def get_script_env():
     PEGASUS_BIN = get_pegasus_bin()
     CONDOR_BIN = get_condor_bin()
