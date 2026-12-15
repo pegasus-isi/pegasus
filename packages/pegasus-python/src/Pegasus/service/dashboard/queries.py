@@ -70,10 +70,7 @@ class MasterDatabase:
             self.session = connection.connect(conn_string)
         except connection.ConnectionError as e:
             log.exception(e)
-            message = e
-
-            while isinstance(message, Exception):
-                message = message.message
+            message = str(e)
 
             if "attempt to write a readonly database" in message:
                 raise DBAdminError(message)
@@ -304,10 +301,7 @@ class WorkflowInfo:
             self.session = connection.connect(conn_string)
         except connection.ConnectionError as e:
             log.exception(e)
-            message = e
-
-            while isinstance(message, Exception):
-                message = message.message
+            message = str(e)
 
             if "attempt to write a readonly database" in message:
                 raise DBAdminError(message)

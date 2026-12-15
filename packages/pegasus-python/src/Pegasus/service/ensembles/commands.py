@@ -263,6 +263,14 @@ class ServerCommand(LoggingCommand):
                 )
                 sys.exit(1)
 
+            # The reloader child skips this: the parent already did it.
+            try:
+                db = manager.init_master_db()
+            except manager.EMError as e:
+                log.fatal("%s", e)
+                sys.exit(1)
+            log.info("Using master database %s", db)
+
             token = generate_token() if use_token else None
             path = write_em_runtime(port, token)
             log.info("Wrote ensemble manager runtime file %s", path)

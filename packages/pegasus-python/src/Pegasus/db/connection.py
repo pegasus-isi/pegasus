@@ -24,7 +24,7 @@ from stat import ST_MODE
 from urllib.parse import urlparse
 
 from sqlalchemy import create_engine, event, exc, orm
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 
 from Pegasus import user as users
 from Pegasus.tools import properties, utils
@@ -117,6 +117,9 @@ def connect(
     dburi = _parse_jdbc_uri(dburi)
     _validate(dburi)
 
+    if not create:
+        _check_db_exists(dburi, pegasus_version, db_type)
+
     mask = _backup_db(dburi) if backup else None
     init = _db_is_file(dburi)
 
@@ -167,6 +170,7 @@ def connect(
                 pegasus_version=pegasus_version,
                 force=force,
                 verbose=verbose,
+                print_version=print_version,
             )
 
         except exc.OperationalError as e:
@@ -514,18 +518,11 @@ def _get_master_uri(props=None):
         log.warning(f"Unable to write to directory: {dir}")
         return None
 
-    # directory exists, touch the file and set permissions
+    # Don't touch a missing file: an empty file is not a usable database.
+    # connect(create=True) creates it (mode 0600, see _check_db_permissions);
+    # readers get a "does not exist" error instead.
     filename = os.path.join(dir, "workflow.db")
-    if not os.access(filename, os.F_OK):
-        try:
-            # touch the file
-            open(filename, "w").close()
-            os.chmod(filename, 0o600)
-        except Exception as e:
-            log.warning(f"unable to initialize MASTER db {filename}.")
-            log.exception(e)
-            return None
-    elif not os.access(filename, os.W_OK):
+    if os.access(filename, os.F_OK) and not os.access(filename, os.W_OK):
         log.warning(f"No read access for file: {filename}")
         return None
 
@@ -597,13 +594,57 @@ def _validate(dburi):
         raise ConnectionError(f"Missing Python module: {e} ({dburi})")
 
 
+def _sqlite_file_path(dburi):
+    """Return the file path of an on-disk SQLite URI, or None for any other URI
+    (non-SQLite, in-memory, or ``file:`` URIs with ``uri=true``)."""
+    if not isinstance(dburi, str):
+        return None
+    try:
+        url = make_url(dburi)
+    except exc.ArgumentError:
+        return None
+    if url.get_backend_name() != "sqlite":
+        return None
+    path = url.database
+    if not path or path == ":memory:" or "uri" in url.query or "mode" in url.query:
+        return None
+    return path
+
+
+def _check_db_exists(dburi, pegasus_version=None, db_type=None):
+    """
+    Refuse to open a missing or empty SQLite file without create=True.
+
+    SQLite creates a missing file on connect, which would leave an empty,
+    schema-less database behind that every later reader fails on.
+    """
+    path = _sqlite_file_path(dburi)
+    if path is None:
+        return
+
+    if not os.path.exists(path):
+        problem = "Database does not exist"
+    elif os.path.isfile(path) and os.path.getsize(path) == 0:
+        problem = "Database is empty (not initialized)"
+    else:
+        return
+
+    raise ConnectionError(
+        f"{problem}: {path}. Create it with: pegasus-db-admin create {dburi}",
+        given_version=pegasus_version,
+        db_type=db_type,
+    )
+
+
 def _check_db_permissions(dburi, db_type, mask=None):
     if urlparse(dburi).scheme == "sqlite" and dburi.lower() != "sqlite://":
         path = urlparse(dburi).path[1:]
-        if db_type:
-            if db_type == DBType.MASTER or db_type == DBType.WORKFLOW:
-                os.chmod(path, 0o744)
-        elif path == os.path.expanduser("~") + "/.pegasus/workflow.db":
+        if db_type == DBType.MASTER or path == os.path.expanduser(
+            "~/.pegasus/workflow.db"
+        ):
+            # the master DB holds the user's workflow history: owner-only
+            os.chmod(path, 0o600)
+        elif db_type == DBType.WORKFLOW:
             os.chmod(path, 0o744)
 
         if mask:
