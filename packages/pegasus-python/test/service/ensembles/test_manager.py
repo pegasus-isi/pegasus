@@ -1,7 +1,11 @@
+import os
 from unittest.mock import MagicMock
 
 import pytest
 
+from Pegasus import user
+from Pegasus.db import connection
+from Pegasus.db.admin.admin_loader import CURRENT_DB_VERSION, get_version
 from Pegasus.db.ensembles import EMError, EnsembleStates
 from Pegasus.service.ensembles import manager
 from Pegasus.service.ensembles.manager import EnsembleProcessor, WorkflowProcessor
@@ -63,3 +67,47 @@ class TestHandleRunning:
         ep.handle_running(workflow)
 
         workflow.set_state.assert_called_once_with("SUCCESSFUL")
+
+
+class TestInitMasterDB:
+    @pytest.fixture
+    def home(self, tmp_path, mocker):
+        u = user.User(os.getuid(), os.getgid(), "u", str(tmp_path))
+        mocker.patch.object(manager.user, "get_user_by_uid", return_value=u)
+        return u
+
+    def _assert_usable(self, u):
+        # a plain reader (schema check, no create) must succeed
+        db = connection.connect(u.get_master_db_url(), print_version=False)
+        assert get_version(db) == CURRENT_DB_VERSION
+        db.close()
+
+    def test_creates_missing_dir_and_db(self, home, capsys):
+        assert manager.init_master_db() == home.get_master_db()
+        assert os.stat(home.get_master_db()).st_mode & 0o777 == 0o600
+        self._assert_usable(home)
+        # silent: nothing printed to the server's stdout
+        assert capsys.readouterr().out == ""
+
+    def test_initializes_empty_file(self, home):
+        os.makedirs(home.get_pegasus_dir())
+        open(home.get_master_db(), "w").close()
+
+        manager.init_master_db()
+        self._assert_usable(home)
+
+    def test_idempotent(self, home):
+        manager.init_master_db()
+        mtime = os.stat(home.get_master_db()).st_mtime_ns
+        manager.init_master_db()
+        self._assert_usable(home)
+        assert os.stat(home.get_master_db()).st_mtime_ns == mtime
+
+    def test_failure_raises_emerror(self, home, mocker):
+        mocker.patch.object(
+            manager.connection,
+            "connect",
+            side_effect=connection.ConnectionError("boom"),
+        )
+        with pytest.raises(EMError, match="Unable to initialize master database"):
+            manager.init_master_db()
