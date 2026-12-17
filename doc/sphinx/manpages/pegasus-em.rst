@@ -39,9 +39,11 @@ Commands
    Configure an ensemble.
 
 **submit** *ENSEMBLE.WORKFLOW* *plan_command* [ARGUMENT…]
-   Submit a workflow. The command is either **pegasus-plan**, or a shell
-   script that calls **pegasus-plan**. The output of *plan_command* must
-   contain the output of **pegasus-plan**.
+   Submit a workflow. The command is either **pegasus-plan**, a shell script
+   that calls **pegasus-plan**, or a Python script that calls **wf.plan()**.
+   It must plan a single workflow. If it also submits the workflow, e.g. with
+   **pegasus-run**, **wf.run()** or **wf.plan(submit=True)**, the submission is
+   left to the ensemble manager, which runs the workflow when it is due.
 
 **workflows** *ENSEMBLE* [-l]
    List the workflows in an ensemble.

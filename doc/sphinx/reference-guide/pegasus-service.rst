@@ -157,16 +157,24 @@ Then you can submit a workflow to the ensemble by running:
 
 ::
 
-   $ pegasus-em submit myruns.run1 ./plan.sh run1.dax
+   $ pegasus-em submit myruns.run1 ./plan.sh workflow.yml
 
 Where the name of the ensemble is "myruns", the name of the workflow is
-"run1", and "./plan.sh run1.dax" is the command for planning the
+"run1", and "./plan.sh workflow.yml" is the command for planning the
 workflow from the current working directory. The planning command should
-either be a direct invocation of pegasus-plan, or a shell script that
-calls pegasus-plan. If a shell script is used, then it should not
-redirect the output of pegasus-plan, because the ensemble manager reads
-the output to determine whether pegasus-plan succeeded and what is the
-submit directory of the workflow.
+be a direct invocation of pegasus-plan, a shell script that calls
+pegasus-plan, or a Python script that calls ``wf.plan()``. The planner
+reports the submit directory to the ensemble manager, so the output of
+the command does not matter. Each planning command must plan a single
+workflow; if it plans several, only the last one is run.
+
+The ensemble manager submits the workflow itself, when the throttles of
+the ensemble allow it. A planning command that also submits the workflow,
+using ``pegasus-run``, ``pegasus-plan --submit``, ``wf.run()`` or
+``wf.plan(submit=True)``, works too, but the submission is left to the
+ensemble manager. The workflow has therefore not started while the
+command is running: ``wf.wait()`` returns immediately, and
+``wf.statistics()`` and ``wf.analyze()`` have nothing to report yet.
 
 To check the status of your ensembles run:
 
@@ -293,8 +301,8 @@ The workflow script used with the trigger should be as follows:
 
 .. code-block:: python
 
-   import argparse
-   import sys
+    import argparse
+    import sys
 
     from Pegasus.api import *
 
@@ -305,13 +313,12 @@ The workflow script used with the trigger should be as follows:
 
         return parser.parse_args(args)
 
-    args = parse_args(sys.arv[1:])
+    args = parse_args(sys.argv[1:])
 
     wf = Workflow("test")
     # build up workflow using args.inputs
 
     try:
-        # do not set submit=True
         wf.plan()
     except PegasusClientError as e:
         print(e)
