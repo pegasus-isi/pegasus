@@ -71,6 +71,10 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryPoolMXBean;
 import java.lang.management.MemoryUsage;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.text.DecimalFormat;
 import java.text.NumberFormat;
 import java.util.Collection;
@@ -100,6 +104,12 @@ public class CPlanner extends Executable {
      * concrete dag generated for the workflow.
      */
     public static final String CLEANUP_DIR = "cleanup";
+
+    /**
+     * Set by the ensemble manager when it runs a plan command: the file in which the submit
+     * directory of the planned workflow is reported.
+     */
+    public static final String EM_RUN_FILE_ENV_VARIABLE = "PEGASUS_EM_RUN_FILE";
 
     /** The prefix for the NoOP jobs that are created. */
     public static final String NOOP_PREFIX = "noop_";
@@ -665,6 +675,8 @@ public class CPlanner extends Executable {
         // PM-1549 create an output replica catalog for the workflow if required
         createJDBCRCReplicaCatalogBackend();
 
+        reportToEnsembleManager();
+
         if (mPOptions.submitToScheduler()) { // submit the jobs
             StringBuffer invocation = new StringBuffer();
             // construct the path to the bin directory
@@ -688,6 +700,43 @@ public class CPlanner extends Executable {
             this.logMemoryUsage();
         }
         return result;
+    }
+
+    /**
+     * Reports the submit directory to the ensemble manager, if it is the one running the planner.
+     */
+    private void reportToEnsembleManager() {
+        String runFile = System.getenv(EM_RUN_FILE_ENV_VARIABLE);
+        // DAGMan inherits PEGASUS_* variables. Sub workflows must not be reported
+        if (runFile == null || runFile.isEmpty() || mPOptions.partOfDeferredRun()) {
+            return;
+        }
+
+        try {
+            reportSubmitDirectory(runFile, mPOptions.getSubmitDirectory());
+        } catch (IOException ioe) {
+            // the workflow itself was planned fine
+            mLogger.log(
+                    "Unable to report submit directory to the ensemble manager in " + runFile,
+                    ioe,
+                    LogManager.WARNING_MESSAGE_LEVEL);
+        }
+    }
+
+    /**
+     * Appends a <code>pegasus-run submit-directory</code> line to a file.
+     *
+     * @param runFile the file to append to. Created if it does not exist.
+     * @param submitDirectory the submit directory of the workflow
+     * @throws IOException if the file cannot be written
+     */
+    static void reportSubmitDirectory(String runFile, String submitDirectory) throws IOException {
+        String line = "pegasus-run " + new File(submitDirectory).getAbsolutePath() + "\n";
+        Files.write(
+                Paths.get(runFile),
+                line.getBytes(StandardCharsets.UTF_8),
+                StandardOpenOption.CREATE,
+                StandardOpenOption.APPEND);
     }
 
     /**

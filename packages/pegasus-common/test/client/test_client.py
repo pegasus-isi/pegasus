@@ -14,6 +14,7 @@ import Pegasus
 from Pegasus import yaml
 from Pegasus.braindump import Braindump
 from Pegasus.client._client import (
+    EM_RUN_FILE_ENV,
     Client,
     PegasusClientError,
     Result,
@@ -659,6 +660,16 @@ class TestClient:
 
         out, _ = capsys.readouterr()
         assert out == expected_progress_bar
+
+    def test_wait_under_ensemble_manager(
+        self, mocker, monkeypatch, client, log_records
+    ):
+        # the workflow is not submitted yet, waiting for it would never end
+        get_status = mocker.patch.object(client, "get_status")
+        monkeypatch.setenv(EM_RUN_FILE_ENV, "/run")
+        client.wait(root_wf_name="wf-name", submit_dir="submit_dir")
+        get_status.assert_not_called()
+        assert any("Not waiting" in m for m in log_records)
 
     def test_remove(self, mock_subprocess, client):
         client.remove("submit_dir", verbose=3)

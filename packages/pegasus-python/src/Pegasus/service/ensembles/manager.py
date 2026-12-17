@@ -11,6 +11,7 @@ from sqlalchemy.orm.exc import NoResultFound
 from sqlalchemy.sql import text
 
 from Pegasus import braindump, user
+from Pegasus.client._client import EM_RUN_FILE_ENV
 from Pegasus.db import connection
 from Pegasus.db.ensembles import (
     EMError,
@@ -113,6 +114,9 @@ def get_script_env():
     PATH = PEGASUS_BIN + ":" + CONDOR_BIN + ":" + PATH
     env["PATH"] = PATH
 
+    # Only plan commands may see this, otherwise pegasus-run does not submit
+    env.pop(EM_RUN_FILE_ENV, None)
+
     return env
 
 
@@ -199,8 +203,21 @@ class WorkflowProcessor:
             if os.path.isfile(f):
                 os.remove(f)
 
-        script = f"({plan_command}) 2>&1 | tee -a {logfile} | grep pegasus-run >{runfile} ; /bin/echo $? >{resultfile}"
-        forkscript(script, cwd=basedir, pidfile=pidfile, env=get_script_env())
+        # pegasus-plan and pegasus-run append "pegasus-run <submit dir>" to
+        # runfile, and pegasus-run does not submit: run() does that when the
+        # workflow is due. The grep is for plan commands that only print the
+        # line, e.g. because they use an older Pegasus. It is line-buffered to
+        # keep the lines of both in order.
+        env = get_script_env()
+        env[EM_RUN_FILE_ENV] = runfile
+
+        logfile, runfile, resultfile = map(shlex.quote, (logfile, runfile, resultfile))
+        script = (
+            f"({plan_command}) 2>&1 | tee -a {logfile} "
+            f"| grep --line-buffered '^pegasus-run[[:space:]]' >>{runfile} ; "
+            f"[ -s {runfile} ] ; /bin/echo $? >{resultfile}"
+        )
+        forkscript(script, cwd=basedir, pidfile=pidfile, env=env)
 
     def planning(self):
         "Check pidfile to see if the planner is still running"
@@ -235,7 +252,8 @@ class WorkflowProcessor:
             return False
 
         try:
-            self.find_submitdir()
+            # also checks the submit directory
+            self.get_wf_uuid()
         except Exception as e:
             log.exception(e)
             return False
@@ -243,26 +261,45 @@ class WorkflowProcessor:
         return True
 
     def find_submitdir(self):
-        "Get the workflow submitdir from the workflow log"
-        logfile = self.workflow.get_runfile()
+        "Get the submitdir reported by the plan command, see plan()"
+        runfile = self.workflow.get_runfile()
 
-        if not os.path.isfile(logfile):
-            raise EMError(f"Workflow run file not found: {logfile}")
+        if not os.path.isfile(runfile):
+            raise EMError(f"Workflow run file not found: {runfile}")
 
-        submitdir = None
+        with open(runfile) as f:
+            lines = [line.strip() for line in f if line.startswith("pegasus-run")]
 
-        f = open(logfile)
-        try:
-            for line in f:
-                if line.startswith("pegasus-run"):
-                    submitdir = line.split()[1]
-        finally:
-            f.close()
+        found = []
+        for line in lines:
+            submitdir = self._parse_submitdir(line)
+            if submitdir is not None:
+                found.append(submitdir)
 
-        if submitdir is None:
-            raise EMError(f"No pegasus-run found in the workflow run file: {logfile}")
+        if not found:
+            raise EMError(f"No submit directory found in workflow run file: {runfile}")
 
-        return submitdir
+        if len({os.path.realpath(d) for d in found}) > 1:
+            log.warning(
+                f"Workflow {self.workflow.name} planned several workflows, "
+                f"only the last one will run: {found[-1]}"
+            )
+
+        return found[-1]
+
+    def _parse_submitdir(self, line):
+        "Get the submitdir from 'pegasus-run [options] submitdir', None if invalid"
+        args = line.split(None, 1)[1:]
+        if not args:
+            return None
+
+        # The submitdir may contain spaces, or follow options
+        for d in (args[0], args[0].split()[-1]):
+            d = os.path.join(self.workflow.get_basedir(), d)
+            if os.path.isfile(os.path.join(d, "braindump.yml")):
+                return d
+
+        return None
 
     def get_wf_uuid(self):
         "Get the workflow UUID from the braindump file"
@@ -293,7 +330,10 @@ class WorkflowProcessor:
 
         logfile = self.workflow.get_logfile()
 
-        runscript(f"pegasus-run {submitdir} >>{logfile} 2>&1", env=get_script_env())
+        runscript(
+            f"pegasus-run {shlex.quote(submitdir)} >>{shlex.quote(logfile)} 2>&1",
+            env=get_script_env(),
+        )
 
     def remove(self):
         "Remove the running workflow using pegasus-remove"

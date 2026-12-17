@@ -23,11 +23,16 @@ import static org.junit.jupiter.api.Assertions.*;
 import gnu.getopt.LongOpt;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 
 /**
  * Structural tests for the CPlanner client class via reflection.
@@ -136,6 +141,33 @@ public class CPlannerTest {
         assertThat(text, containsString("pegasus-plan - The main command line client"));
         assertThat(text, containsString("Options"));
         assertThat(text, containsString("--staging-site"));
+    }
+
+    @Test
+    public void testReportSubmitDirectoryAppends(@TempDir Path dir) throws IOException {
+        Path runFile = dir.resolve("wf.plan.run");
+        CPlanner.reportSubmitDirectory(runFile.toString(), "/submit/run 1");
+        CPlanner.reportSubmitDirectory(runFile.toString(), "/submit/run2");
+
+        assertThat(
+                Files.readAllLines(runFile),
+                is(Arrays.asList("pegasus-run /submit/run 1", "pegasus-run /submit/run2")));
+    }
+
+    @Test
+    public void testReportSubmitDirectoryIsAbsolute(@TempDir Path dir) throws IOException {
+        Path runFile = dir.resolve("wf.plan.run");
+        CPlanner.reportSubmitDirectory(runFile.toString(), "run1");
+
+        String cwd = System.getProperty("user.dir");
+        assertThat(Files.readAllLines(runFile), is(Arrays.asList("pegasus-run " + cwd + "/run1")));
+    }
+
+    @Test
+    public void testReportSubmitDirectoryUnwritable(@TempDir Path dir) {
+        String runFile = dir.resolve("missing").resolve("wf.plan.run").toString();
+        assertThrows(
+                IOException.class, () -> CPlanner.reportSubmitDirectory(runFile, "/submit/run1"));
     }
 
     private boolean hasOption(LongOpt[] options, String name, int value) {

@@ -397,50 +397,6 @@ class Ensembles:
 
         return w
 
-    def write_planning_script(
-        self,
-        f,
-        basedir,
-        bundledir,
-        dax,
-        sites,
-        output_site,
-        staging_sites=None,
-        clustering=None,
-        force=False,
-        cleanup=None,
-    ):
-
-        f.write("#!/bin/bash\n")
-        f.write("pegasus-plan \\\n")
-
-        # We need to make sure that the dashboard info is
-        # sent to the same database we are using
-        f.write(f"-Dpegasus.dashboard.output={self.dburi} \\\n")
-
-        f.write("--conf pegasus.properties \\\n")
-        f.write(f"--site {','.join(sites)} \\\n")
-        f.write(f"--output-site {output_site} \\\n")
-
-        if staging_sites is not None and len(staging_sites) > 0:
-            pairs = [f"{k}={v}" for k, v in staging_sites.items()]
-            f.write(f"--staging-site {','.join(pairs)} \\\n")
-
-        if clustering is not None and len(clustering) > 0:
-            f.write(f"--cluster {','.join(clustering)} \\\n")
-
-        if force:
-            f.write("--force \\\n")
-
-        if cleanup is not None:
-            f.write(f"--cleanup {cleanup} \\\n")
-
-        f.write(f"--dir {os.path.join(basedir, 'submit')} \\\n")
-        f.write(f"--dax {os.path.join(bundledir, dax)} \\\n")
-        f.write(f"--input-dir {bundledir} \n")
-
-        f.write("exit $?")
-
 
 # --- workflow trigger ---------------------------------------------------------
 TriggerStates = States(["READY", "RUNNING", "FAILED", "STOPPED"])
