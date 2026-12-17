@@ -27,18 +27,23 @@ PEGASUS_HOME = os.getenv("PEGASUS_HOME")
 pegasushub_data_path = os.path.expanduser("~/.pegasus/pegasushub")
 
 
-def _find_pegasus_version():
-    """Locate pegasus-version.
+def _find_pegasus_tool(tool):
+    """Locate a Pegasus tool, e.g. pegasus-version.
 
     PEGASUS_HOME is only set for the tarball/RPM layout. For a wheel install
     the console scripts are on PATH instead.
     """
     if PEGASUS_HOME:
-        candidate = os.path.join(PEGASUS_HOME, "bin", "pegasus-version")
+        candidate = os.path.join(PEGASUS_HOME, "bin", tool)
         if os.path.isfile(candidate):
             return candidate
 
-    return shutil.which("pegasus-version") or "pegasus-version"
+    return shutil.which(tool) or tool
+
+
+def _find_pegasus_version():
+    """Locate pegasus-version."""
+    return _find_pegasus_tool("pegasus-version")
 
 
 @functools.cache
@@ -996,6 +1001,61 @@ def read_generator_container(repo_dir):
     return {"image": container["image"], "interpreter": container.get("interpreter")}
 
 
+def read_plan_config(repo_dir):
+    """Returns how to plan the workflow a downloaded repository's workflow generator
+    creates, as a dict with the workflow file, relative to the repository, and the
+    list of arguments to pass to pegasus-plan, or None if the repository does not
+    specify it. It is specified by the top level plan in the repository's
+    .pegasushub.yml, as either
+
+        plan: WORKFLOW
+
+    or
+
+        plan:
+          workflow: data/montage-workflow.yml
+          arguments: --dir work --output-site local --cluster horizontal
+
+    The arguments can also be given as a list.
+    """
+    plan = read_pegasushub_yml(repo_dir).get("plan")
+    if not plan:
+        return None
+
+    if isinstance(plan, str):
+        plan = {"workflow": plan}
+
+    arguments = plan.get("arguments") if isinstance(plan, dict) else None
+    if isinstance(arguments, str):
+        arguments = shlex.split(arguments)
+    elif arguments is None:
+        arguments = []
+
+    if (
+        not isinstance(plan, dict)
+        or not isinstance(plan.get("workflow"), str)
+        or not isinstance(arguments, list)
+        or not all(isinstance(a, str) for a in arguments)
+    ):
+        raise click.ClickException(
+            f"The plan in {os.path.join(repo_dir, '.pegasushub.yml')} must be "
+            "a workflow file, or have a workflow file, and optionally the arguments "
+            "for pegasus-plan"
+        )
+
+    return {"workflow": plan["workflow"], "arguments": arguments}
+
+
+def plan_submit_command(plan):
+    """Returns the command to plan and submit the workflow, as specified by plan"""
+    return [
+        _find_pegasus_tool("pegasus-plan"),
+        *plan["arguments"],
+        "--submit",
+        plan["workflow"],
+    ]
+
+
 def find_container_runtime():
     """Returns the path of the container runtime to run a workflow generator in"""
     for runtime in CONTAINER_RUNTIMES:
@@ -1222,9 +1282,25 @@ def legacy(directory, workflow_gallery):
     help="Additional bind mount for the container, e.g. /scratch or "
     "/data:/mnt/data. Can be given multiple times.",
 )
+@click.option(
+    "--plan-submit",
+    is_flag=True,
+    default=False,
+    help="Plan and submit the workflow with pegasus-plan, as specified by the plan "
+    "in the repository's .pegasushub.yml, after the workflow generator succeeds.",
+)
 @click.argument("repo")
 @click.argument("generator_args", nargs=-1, type=click.UNPROCESSED)
-def run(repo, directory, ref, container_image, no_container, binds, generator_args):
+def run(
+    repo,
+    directory,
+    ref,
+    container_image,
+    no_container,
+    binds,
+    plan_submit,
+    generator_args,
+):
     """Download a GitHub repository and run its workflow generator.
 
     Downloads the repository REPO, and runs its workflow generator in it with
@@ -1242,6 +1318,10 @@ def run(repo, directory, ref, container_image, no_container, binds, generator_ar
     If the repository's .pegasushub.yml specifies a container, the workflow
     generator is run in it with apptainer, or singularity. The current
     directory and the repository directory are bind mounted in the container.
+
+    With --plan-submit, the workflow is then planned and submitted with
+    pegasus-plan, run on the host in the repository directory, with the
+    workflow and the arguments in the plan in the repository's .pegasushub.yml.
 
     The site catalog to plan the workflow with can be set up with
     pegasus-init setup.
@@ -1287,6 +1367,14 @@ def run(repo, directory, ref, container_image, no_container, binds, generator_ar
             f"{os.path.relpath(generator, directory)}"
         )
 
+    # checked before running the workflow generator, so that it is not run in vain
+    plan = read_plan_config(directory) if plan_submit else None
+    if plan_submit and not plan:
+        raise click.ClickException(
+            f"--plan-submit requires the workflow to plan, but there is no plan in "
+            f"{os.path.join(directory, '.pegasushub.yml')}"
+        )
+
     generator = os.path.abspath(generator)
     container = None if no_container else read_generator_container(directory)
     if container_image:
@@ -1328,6 +1416,18 @@ def run(repo, directory, ref, container_image, no_container, binds, generator_ar
         sys.exit(result.returncode)
 
     click.echo(f"Created the workflow in {directory}")
+
+    if plan:
+        # pegasus-plan is run on the host, not in the container, as submitting
+        # the workflow requires HTCondor
+        cmd = plan_submit_command(plan)
+        click.echo(f"Planning and submitting the workflow: {shlex.join(cmd)}")
+        result = subprocess.run(cmd, cwd=directory)
+        if result.returncode != 0:
+            click.echo(
+                f"pegasus-plan failed with exit code {result.returncode}", err=True
+            )
+            sys.exit(result.returncode)
 
 
 if __name__ == "__main__":

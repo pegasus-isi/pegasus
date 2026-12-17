@@ -11,7 +11,7 @@ set up site catalogs and create workflows
 
       pegasus-init  [-h] run [-d DIRECTORY] [-r REF]
                     [--container IMAGE | --no-container] [-B SPEC]...
-                    REPO [GENERATOR_ARGS...]
+                    [--plan-submit] REPO [GENERATOR_ARGS...]
 
       pegasus-init  [-h] legacy [-w WORKFLOW_GALLERY] DIRECTORY
 
@@ -99,6 +99,21 @@ container runtime after that. For example::
         --center "56.7 24.0" --degrees 2.0 \
         --band dss:DSS2B:blue --band dss:DSS2R:green --band dss:DSS2IR:red
 
+With **--plan-submit**, the workflow the generator creates is then planned
+and submitted with **pegasus-plan**. A repository specifies the workflow to
+plan, relative to the repository, and optionally the arguments for
+**pegasus-plan**, with a top level **plan** in its *.pegasushub.yml*::
+
+    plan:
+      workflow: data/montage-workflow.yml
+      arguments: --dir work --output-site local --cluster horizontal
+
+**pegasus-plan** is run with the arguments, **--submit**, and the workflow, in
+the repository directory. It is run on the host, and not in the container,
+as submitting the workflow requires HTCondor. The arguments can also be
+given as a list, and **plan** can be just the workflow, e.g.
+``plan: workflow.yml``.
+
 **legacy**
 ----------
 
@@ -153,6 +168,12 @@ Options
    **--bind** option of **apptainer**, e.g. */scratch* or
    */data:/mnt/data*. Can be given multiple times. Only for a workflow
    generator that is run in a container.
+
+**--plan-submit**
+   Plan and submit the workflow with **pegasus-plan**, after the workflow
+   generator succeeds, as specified by the **plan** in the repository's
+   *.pegasushub.yml*. **run** then exits with the exit code of
+   **pegasus-plan**.
 
 **REPO**
    The GitHub repository, given as *https://github.com/ORG/REPO*,

@@ -1062,3 +1062,128 @@ def test_run_container_runtime_not_installed(montage_download, monkeypatch):
 
     assert result.exit_code == 1
     assert "neither apptainer nor singularity is installed" in result.output
+
+
+MONTAGE_PLAN = """plan:
+  workflow: data/montage-workflow.yml
+  arguments: --dir work --output-site local --cluster horizontal
+"""
+
+
+@pytest.mark.parametrize(
+    "pegasushub_yml, expected",
+    [
+        (None, None),
+        (MONTAGE_PEGASUSHUB_YML, None),
+        ("plan: workflow.yml\n", {"workflow": "workflow.yml", "arguments": []}),
+        (
+            MONTAGE_PLAN,
+            {
+                "workflow": "data/montage-workflow.yml",
+                "arguments": [
+                    "--dir",
+                    "work",
+                    "--output-site",
+                    "local",
+                    "--cluster",
+                    "horizontal",
+                ],
+            },
+        ),
+        (
+            "plan:\n  workflow: wf.yml\n  arguments: [--dir, my work]\n",
+            {"workflow": "wf.yml", "arguments": ["--dir", "my work"]},
+        ),
+    ],
+)
+def test_read_plan_config(tmp_path, pegasushub_yml, expected):
+    if pegasushub_yml is not None:
+        (tmp_path / ".pegasushub.yml").write_text(pegasushub_yml)
+
+    assert init.read_plan_config(str(tmp_path)) == expected
+
+
+@pytest.mark.parametrize(
+    "pegasushub_yml",
+    [
+        "plan:\n  arguments: --dir work\n",
+        "plan:\n  - workflow.yml\n",
+        "plan:\n  workflow: wf.yml\n  arguments: {dir: work}\n",
+    ],
+)
+def test_read_plan_config_invalid(tmp_path, pegasushub_yml):
+    (tmp_path / ".pegasushub.yml").write_text(pegasushub_yml)
+
+    with pytest.raises(init.click.ClickException, match="The plan in .* must be"):
+        init.read_plan_config(str(tmp_path))
+
+
+@pytest.fixture
+def no_pegasus_home(monkeypatch):
+    monkeypatch.setattr(init, "PEGASUS_HOME", None)
+
+
+def test_run_plan_submit(
+    montage_download, apptainer, capture_run, no_pegasus_home, tmp_path
+):
+    montage_download.files[".pegasushub.yml"] += MONTAGE_PLAN
+
+    result = CliRunner().invoke(
+        init.main, ["run", "--plan-submit", "pegasus-isi/montage-workflow-v3", "-a"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert len(capture_run) == 2
+    # the generator is run in the container, and then pegasus-plan on the host
+    assert capture_run[0][0][0] == "/usr/bin/apptainer"
+    assert capture_run[1] == (
+        [
+            "pegasus-plan",
+            "--dir",
+            "work",
+            "--output-site",
+            "local",
+            "--cluster",
+            "horizontal",
+            "--submit",
+            "data/montage-workflow.yml",
+        ],
+        "montage-workflow-v3",
+    )
+    assert "Planning and submitting the workflow" in result.output
+
+
+def test_run_plan_submit_without_plan(montage_download, apptainer, capture_run):
+    result = CliRunner().invoke(init.main, ["run", "--plan-submit", "org/repo"])
+
+    assert result.exit_code == 1
+    assert "--plan-submit requires the workflow to plan" in result.output
+    # the workflow generator is not run
+    assert capture_run == []
+
+
+def test_run_plan_submit_fails(montage_download, no_pegasus_home, monkeypatch):
+    montage_download.files[".pegasushub.yml"] = "plan: wf.yml\n"
+    calls = []
+
+    def run(cmd, cwd):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=3 if "--submit" in cmd else 0)
+
+    monkeypatch.setattr(init.subprocess, "run", run)
+
+    result = CliRunner().invoke(init.main, ["run", "--plan-submit", "org/repo"])
+
+    assert result.exit_code == 3
+    assert len(calls) == 2
+    assert "pegasus-plan failed with exit code 3" in result.output
+
+
+def test_run_without_plan_submit(montage_download, apptainer, capture_run):
+    montage_download.files[".pegasushub.yml"] += MONTAGE_PLAN
+
+    result = CliRunner().invoke(init.main, ["run", "org/repo"])
+
+    assert result.exit_code == 0, result.output
+    # only the workflow generator is run
+    assert len(capture_run) == 1
