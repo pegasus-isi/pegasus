@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -18,6 +19,11 @@ from Pegasus.client import status
 # in these logs.
 console_handler = logging.StreamHandler()
 console_handler.setFormatter(logging.Formatter("%(message)s"))
+
+# Set by the ensemble manager when it runs a plan command. pegasus-plan and
+# pegasus-run report the submit directory in this file, and pegasus-run leaves
+# the submission to the ensemble manager.
+EM_RUN_FILE_ENV = "PEGASUS_EM_RUN_FILE"
 
 
 class PegasusClientError(Exception):
@@ -382,9 +388,6 @@ class Client:
         json_output = rv.json
         submit_dir = json_output["submit_dir"]
 
-        # Some tools (launch-bamboo-script, ensemble-manager) parse submit directory from
-        # planner output. Therefore we need to log the following and retain the structure
-        # of planner output.
         if submit:
             self._log.info(
                 "\nYour workflow has been started and is running in the base directory:\n"
@@ -622,6 +625,13 @@ class Client:
         :param delay: polling interval in seconds, defaults to 5
         :type delay: int, optional
         """
+        if os.environ.get(EM_RUN_FILE_ENV):
+            # it is only submitted after the calling script ends
+            self._log.warning(
+                "Not waiting: the ensemble manager will run the workflow later"
+            )
+            return
+
         # color strings for terminal output
         blue = lambda s: "\x1b[1;34m" + s + "\x1b[0m"  # noqa: E731
         green = lambda s: "\x1b[1;32m" + s + "\x1b[0m"  # noqa: E731

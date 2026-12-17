@@ -17,6 +17,7 @@ if peg_path:
 
 import click
 
+from Pegasus.client._client import EM_RUN_FILE_ENV
 from Pegasus.tools.utils import slurp_braindb
 
 log = logging.getLogger("pegasus-run")
@@ -169,6 +170,18 @@ def exec_script(script):
     rv.check_returncode()
 
 
+def defer_to_ensemble_manager(run_file, submit_dir):
+    """Report the workflow to the ensemble manager, which submits it when it is due."""
+    with open(run_file, "a") as f:
+        f.write(f"pegasus-run {submit_dir}\n")
+
+    # stdout is reserved for --json
+    click.secho(
+        f"Not submitted: the ensemble manager will run the workflow in {submit_dir}",
+        err=True,
+    )
+
+
 @click.command()
 @click.pass_context
 @click.option(
@@ -213,6 +226,22 @@ def pegasus_run(ctx, grid=False, json=False, verbose=0, submit_dir=None):
             + f"{submit_dir} is not a valid submit-dir"
         )
         ctx.exit(1)
+
+    # Set while the ensemble manager runs a plan command
+    em_run_file = os.environ.get(EM_RUN_FILE_ENV)
+    if em_run_file:
+        try:
+            defer_to_ensemble_manager(em_run_file, submit_dir)
+        except OSError as e:
+            click.secho(
+                click.style("Error: ", fg="red", bold=True)
+                + f"Unable to report {submit_dir} to the ensemble manager: {e}",
+                err=True,
+            )
+            ctx.exit(1)
+        if json:
+            click.echo(dumps(config))
+        ctx.exit(0)
 
     try:
         os.chdir(submit_dir)
