@@ -1162,8 +1162,9 @@ def test_run_plan_submit_without_plan(montage_download, apptainer, capture_run):
     assert capture_run == []
 
 
-def test_run_plan_submit_fails(montage_download, no_pegasus_home, monkeypatch):
-    montage_download.files[".pegasushub.yml"] = "plan: wf.yml\n"
+def test_run_plan_submit_fails(fake_download, no_pegasus_home, monkeypatch):
+    # the workflow generator, workflow_generator.py, is run without a container
+    fake_download.files[".pegasushub.yml"] = "plan: wf.yml\n"
     calls = []
 
     def run(cmd, cwd):
