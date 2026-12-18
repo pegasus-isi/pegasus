@@ -882,7 +882,70 @@ def setup_local_site_catalog(site, pegasus_dir, pegasusrc):
             ' job.add_pegasus_profile(tag="gpu")'
         )
 
-    return
+    return site
+
+
+#### Seconds to wait for an HTCondor command, e.g. if the collector is down ####
+HTCONDOR_TIMEOUT = 15
+
+
+def _htcondor_output(cmd):
+    """Returns the output of an HTCondor command, or None if it fails"""
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=HTCONDOR_TIMEOUT
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+    return result.stdout if result.returncode == 0 else None
+
+
+def check_htcondor(site=None):
+    """Returns the problems with the local HTCondor that workflows are submitted
+    to, or an empty list if there are none. If site, the execution environment
+    the site catalog was set up for, is given, it is also checked that HTCondor
+    is configured for it."""
+    if not shutil.which("condor_q"):
+        return [
+            "HTCondor is not installed, or is not in your PATH. Workflows are "
+            "submitted to the local HTCondor, so install it before running a "
+            "workflow"
+        ]
+
+    if _htcondor_output(["condor_q", "-totals"]) is None:
+        return [
+            "HTCondor is installed, but condor_q failed, i.e. HTCondor is not "
+            "running, or the schedd cannot be reached. Start HTCondor, e.g. with "
+            "systemctl start condor, before running a workflow"
+        ]
+
+    site_name = getattr(site, "name", None)
+    if site_name == "CONDORPOOL":
+        if not (_htcondor_output(["condor_status", "-af", "Name"]) or "").strip():
+            return [
+                "There are no slots in the local HTCondor pool to run jobs on "
+                "(condor_status found none). Check that the startd is running"
+            ]
+    elif site_name in LOCAL_HPC_CLUSTER_SCHEDULERS.values():
+        if not any(
+            (_htcondor_output(["condor_config_val", key]) or "").strip()
+            for key in ["BLAHPD_LOCATION", "GLITE_LOCATION"]
+        ):
+            return [
+                "Jobs are submitted to the local HPC cluster with the HTCondor "
+                "BLAHP, but neither BLAHPD_LOCATION nor GLITE_LOCATION is set in "
+                "the HTCondor configuration. Check that HTCondor has the BLAHP, "
+                "and run pegasus configure-glite"
+            ]
+
+    return []
+
+
+def warn_htcondor(site=None):
+    """Warns about the problems check_htcondor finds"""
+    for problem in check_htcondor(site):
+        click.echo(f"Warning: {problem}", err=True)
 
 
 def console_setup(pegasus_dir, pegasusrc):
@@ -900,12 +963,15 @@ def console_setup(pegasus_dir, pegasusrc):
         show_default=True,
     )
 
+    site = None
     if choice == 1:
         setup_hosted_site_catalog(pegasusrc)
     else:
-        setup_local_site_catalog(
+        site = setup_local_site_catalog(
             select_site_option(sites_available, choice), pegasus_dir, pegasusrc
         )
+
+    warn_htcondor(site)
 
     return
 
@@ -1324,10 +1390,14 @@ def run(
     workflow and the arguments in the plan in the repository's .pegasushub.yml.
 
     The site catalog to plan the workflow with can be set up with
-    pegasus-init setup.
+    pegasus-init setup. A warning is printed if HTCondor, which workflows are
+    submitted to, is not installed or not running.
     """
     if container_image and no_container:
         raise click.UsageError("--container and --no-container cannot be combined")
+
+    # the workflow generator may plan and submit the workflow itself
+    warn_htcondor()
 
     organization, repo_name, url_ref = parse_github_repo(repo)
     ref = ref or url_ref or "HEAD"

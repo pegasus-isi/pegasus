@@ -32,6 +32,17 @@ sites:
 - name: compute
 """
 
+WARN_HTCONDOR = init.warn_htcondor
+
+
+@pytest.fixture(autouse=True)
+def htcondor_warnings(monkeypatch):
+    """Records the sites the local HTCondor is checked for, instead of checking the
+    HTCondor, if any, on the machine the tests are run on"""
+    sites = []
+    monkeypatch.setattr(init, "warn_htcondor", lambda site=None: sites.append(site))
+    return sites
+
 
 @unique
 class FakeSitesAvailable(Enum):
@@ -282,7 +293,9 @@ def test_setup_does_not_take_a_directory(fake_sites):
     assert "Got unexpected extra argument (wf-dir)" in result.output
 
 
-def test_setup_hosted_site_catalog(fake_sites, setup_dirs, monkeypatch):
+def test_setup_hosted_site_catalog(
+    fake_sites, setup_dirs, monkeypatch, htcondor_warnings
+):
     pegasus_dir, pegasusrc = setup_dirs
     pegasusrc.write_text("pegasus.catalog.site.file = /old/sites.yml\n")
 
@@ -318,9 +331,11 @@ def test_setup_hosted_site_catalog(fake_sites, setup_dirs, monkeypatch):
     backups = list(pegasusrc.parent.glob(".pegasusrc.*.bak"))
     assert len(backups) == 1
     assert "/old/sites.yml" in backups[0].read_text()
+    # HTCondor is checked, but not for a particular site
+    assert htcondor_warnings == [None]
 
 
-def test_setup_local_site_catalog(fake_sites, setup_dirs, tmp_path):
+def test_setup_local_site_catalog(fake_sites, setup_dirs, tmp_path, htcondor_warnings):
     pegasus_dir, pegasusrc = setup_dirs
     # the tmp_path fixture in conftest.py makes it the current working directory
     workdir = tmp_path
@@ -344,6 +359,8 @@ def test_setup_local_site_catalog(fake_sites, setup_dirs, tmp_path):
 
     # the hosted site catalog property is replaced by the local one
     assert pegasusrc.read_text() == f"pegasus.catalog.site.file = {sites_file}\n"
+    # HTCondor is checked for the site selected
+    assert htcondor_warnings == [FakeSitesAvailable.CONDORPOOL]
 
 
 def test_get_site_options(fake_sites):
@@ -598,7 +615,7 @@ def fake_download(monkeypatch, tmp_path):
     return SimpleNamespace(downloads=downloads, files=files)
 
 
-def test_run(fake_download, tmp_path):
+def test_run(fake_download, tmp_path, htcondor_warnings):
     result = CliRunner().invoke(
         init.main,
         [
@@ -630,6 +647,8 @@ def test_run(fake_download, tmp_path):
     ]
     assert os.path.samefile((repo_dir / "cwd.txt").read_text().strip(), repo_dir)
     assert "Created the workflow in pegasus-ptycho" in result.output
+    # the workflow generator may submit the workflow, so HTCondor is checked
+    assert htcondor_warnings == [None]
 
 
 def test_run_options_before_repo(fake_download, tmp_path):
@@ -1188,3 +1207,97 @@ def test_run_without_plan_submit(montage_download, apptainer, capture_run):
     assert result.exit_code == 0, result.output
     # only the workflow generator is run
     assert len(capture_run) == 1
+
+
+@pytest.fixture
+def htcondor(monkeypatch):
+    """A fake local HTCondor, with the output of the HTCondor commands, None for
+    a command that fails"""
+    fake = SimpleNamespace(installed=True, outputs={("condor_q", "-totals"): ""})
+    monkeypatch.setattr(
+        init.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if fake.installed else None,
+    )
+    monkeypatch.setattr(
+        init, "_htcondor_output", lambda cmd: fake.outputs.get(tuple(cmd))
+    )
+    return fake
+
+
+@pytest.mark.parametrize("site", [None, FakeSitesAvailable.REMOTE_SLURM])
+def test_check_htcondor(htcondor, site):
+    assert init.check_htcondor(site) == []
+
+
+def test_check_htcondor_not_installed(htcondor):
+    htcondor.installed = False
+
+    problems = init.check_htcondor()
+
+    assert len(problems) == 1
+    assert problems[0].startswith("HTCondor is not installed")
+
+
+def test_check_htcondor_not_running(htcondor):
+    htcondor.outputs.clear()
+
+    problems = init.check_htcondor(FakeSitesAvailable.CONDORPOOL)
+
+    assert len(problems) == 1
+    assert "condor_q failed" in problems[0]
+
+
+@pytest.mark.parametrize("slots, ok", [("slot1@host\nslot2@host\n", True), ("", False)])
+def test_check_htcondor_condorpool(htcondor, slots, ok):
+    htcondor.outputs[("condor_status", "-af", "Name")] = slots
+
+    problems = init.check_htcondor(FakeSitesAvailable.CONDORPOOL)
+
+    assert (problems == []) is ok
+    if not ok:
+        assert "There are no slots" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "config, ok",
+    [
+        ({"BLAHPD_LOCATION": "/usr\n"}, True),
+        ({"GLITE_LOCATION": "/opt/glite\n"}, True),
+        ({}, False),
+    ],
+)
+@pytest.mark.parametrize(
+    "site", [FakeSitesAvailable.SLURM, FakeSitesAvailable.PBS, FakeSitesAvailable.LSF]
+)
+def test_check_htcondor_local_hpc_cluster(htcondor, site, config, ok):
+    for key, value in config.items():
+        htcondor.outputs[("condor_config_val", key)] = value
+
+    problems = init.check_htcondor(site)
+
+    assert (problems == []) is ok
+    if not ok:
+        assert "pegasus configure-glite" in problems[0]
+
+
+def test_htcondor_output(monkeypatch):
+    def run(cmd, **kwargs):
+        assert kwargs["timeout"] == init.HTCONDOR_TIMEOUT
+        if cmd[0] == "hangs":
+            raise init.subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return SimpleNamespace(returncode=0 if cmd[0] == "ok" else 1, stdout="out")
+
+    monkeypatch.setattr(init.subprocess, "run", run)
+
+    assert init._htcondor_output(["ok"]) == "out"
+    assert init._htcondor_output(["fails"]) is None
+    assert init._htcondor_output(["hangs"]) is None
+
+
+def test_warn_htcondor(htcondor, capsys):
+    htcondor.installed = False
+
+    WARN_HTCONDOR()
+
+    assert capsys.readouterr().err.startswith("Warning: HTCondor is not installed")

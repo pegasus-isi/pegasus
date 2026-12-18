@@ -53,6 +53,14 @@ as entries in a local site catalog override the entries in a hosted one.
 Existing **~/.pegasusrc** and **~/.pegasus/sites.yml** files are backed up
 to a timestamped *.bak* file in the same directory before they are changed.
 
+Workflows are submitted to the local HTCondor, so **setup** then checks that
+HTCondor is installed and running, and prints a warning if it is not. For a
+**Local Machine Condor Pool**, it also checks that the pool has slots to run
+jobs on, and for a **Local HPC Cluster**, that the HTCondor BLAHP the jobs are
+submitted with is configured, i.e. that **BLAHPD_LOCATION** or
+**GLITE_LOCATION** is set in the HTCondor configuration. If it is not, run
+**pegasus configure-glite** after installing the BLAHP.
+
 **run**
 -------
 
@@ -67,6 +75,9 @@ The workflow generator is the **scripts.generator** in the repository's
 of the repository. A Python generator that is not executable is run with
 the Python running **pegasus-init**. **run** exits with the exit code of
 the workflow generator.
+
+As the workflow generator may plan and submit the workflow, **run** prints a
+warning if HTCondor is not installed or not running, as **setup** does.
 
 For example::
 
